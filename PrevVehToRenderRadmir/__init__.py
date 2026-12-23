@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PrevVehToRenderRadmir",
     "author": "Stanislav B.",
-    "version": (1, 1),
+    "version": (1, 5),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > PrevVehToRenderRadmir",
     "description": "Превью машины по handling.cfg и vehicles.ide: флаги, колёса, открытие дверей, капота и багажника",
@@ -270,6 +270,14 @@ _DB = {"handling": {}, "ide": {}, "ide_by_id": {}}
 
 DEFAULT_GAME_DIR = ""
 _FIND_CACHE = {}
+
+
+def dumps_dir():
+    """Папка с дампами SQL для Car Manager"""
+    from . import carmgr_data
+    addon = bpy.context.preferences.addons.get(__name__)
+    own = bpy.path.abspath(addon.preferences.dumps_dir).strip() if addon else ""
+    return own or carmgr_data.default_dir()
 
 
 def game_dir():
@@ -2406,13 +2414,18 @@ class VSIM_Prefs(AddonPreferences):
         name="Game folder", subtype='DIR_PATH', default=DEFAULT_GAME_DIR,
         description="Папка игры. handling.cfg, vehicles.ide и диски аддон ищет в ней сам",
         update=lambda self, ctx: _FIND_CACHE.clear())
+    dumps_dir: StringProperty(
+        name="SQL dumps folder", subtype='DIR_PATH', default="",
+        description="Папка с дампами vehicle_info, paintjobs и paintjobs_vehicle для Car Manager. Пусто: BlenderHassleAddons в папке «Документы»")
     auto_update: BoolProperty(
         name="Update from GitHub automatically", default=True,
         description="При запуске Blender проверяет новую версию аддона на GitHub и ставит её. Работать она начинает со следующего запуска Blender")
 
     def draw(self, context):
         lay = self.layout
+        from . import updater
         lay.prop(self, "auto_update")
+        updater.draw_prefs(lay)
         lay.prop(self, "game_dir")
         root = bpy.path.abspath(self.game_dir).strip()
         col = lay.column(align=True)
@@ -2422,6 +2435,14 @@ class VSIM_Prefs(AddonPreferences):
             for fname in ("handling.cfg", "vehicles.ide"):
                 p = find_in_game(root, fname, ("customsaa2",))
                 col.label(text=p if p else "%s: не найден" % fname, icon='CHECKMARK' if p else 'ERROR')
+        lay.prop(self, "dumps_dir")
+        from . import carmgr, carmgr_data
+        col = lay.column(align=True)
+        col.label(text=dumps_dir(), icon='FILE_FOLDER')
+        sources = carmgr.data()["sources"]
+        for table in carmgr_data.TABLES:
+            col.label(text=os.path.basename(sources[table]) if table in sources else "%s: не найден" % table,
+                      icon='CHECKMARK' if table in sources else 'ERROR')
         lay.operator("vsim.vs_rescan", icon='FILE_REFRESH')
 
 
@@ -2431,7 +2452,9 @@ class VSIM_OT_vs_rescan(Operator):
     bl_description = "Заново найти файлы в папке игры"
 
     def execute(self, context):
+        from . import carmgr_data
         _FIND_CACHE.clear()
+        carmgr_data.reset()
         h, i = resolve_game_files(context.scene.vsim)
         self.report({'INFO'}, "handling.cfg: %s, vehicles.ide: %s" % (h or "нет", i or "нет"))
         return {'FINISHED'}
@@ -2992,7 +3015,8 @@ def register():
     for cls in classes:
         bpy.utils.register_class(cls)
     bpy.types.Scene.vsim = PointerProperty(type=VSIM_VehSimProps)
-    from . import carmgr, updater
+    from . import carmgr, carmgr_data, updater
+    carmgr_data.remove_bundled_base()
     carmgr.register()
     updater.register()
     addon = bpy.context.preferences.addons.get(__name__)

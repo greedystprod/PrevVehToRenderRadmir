@@ -1,5 +1,8 @@
 __pycache__/
 *.bak*
 *.zip
-# база Car Manager с сервера: в открытый репозиторий не выкладывается
+# данные сервера для Car Manager в репозиторий не выкладываются
+*.sql
+tuning.json
+carmgr_base.json
 carmgr_data.json

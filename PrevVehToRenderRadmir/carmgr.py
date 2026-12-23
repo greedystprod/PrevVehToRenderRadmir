@@ -1,20 +1,15 @@
 """Car Manager: винилы и тюнинг-детали машины из файлов игры. Отдельная вкладка Car Manager"""
 import importlib
-import json
 import math
 import os
-import re
 
 import bpy
 from bpy.props import BoolProperty, FloatProperty, FloatVectorProperty, IntProperty, StringProperty
 from bpy.types import Operator, Panel, PropertyGroup
 from mathutils import Matrix
 
-from . import txd_reader
+from . import carmgr_data, txd_reader
 
-_DATA = {}
-DATA_FILE = os.path.join(os.path.dirname(__file__), "carmgr_data.json")
-DATA_KEYS = ("cars", "pjs", "links", "comps", "generic", "compat", "mods", "carmods")
 CAT = "Car Manager"
 
 # тип детали -> какие родные узлы кузова она заменяет (по началу имени объекта)
@@ -33,23 +28,20 @@ def main():
     return importlib.import_module(__package__)
 
 
-def has_data():
-    """База винилов и тюнинга в аддон не входит. Без неё списки винилов и деталей скрыты"""
-    return os.path.isfile(DATA_FILE)
+def has_vinyls():
+    """Дампы винилов на месте"""
+    return bool(data()["pjs"])
+
+
+def has_parts():
+    """В папке игры нашёлся veh_mods.ide"""
+    return bool(data()["mods"])
 
 
 def data():
-    if not has_data():
-        return {k: {} for k in DATA_KEYS}
-    if not _DATA:
-        with open(DATA_FILE, "r", encoding="utf-8") as f:
-            raw = json.load(f)
-        for c in raw["cars"].values():
-            c["n"] = (c.get("n") or "").strip()
-        for p in raw["pjs"].values():
-            p["n"] = (p.get("n") or "").strip()
-        _DATA.update(raw)
-    return _DATA
+    """Дампы и файлы игры в виде словарей. Изменённые файлы перечитываются сами"""
+    m = main()
+    return carmgr_data.load(m.dumps_dir(), m.game_dir(), m.find_in_game)
 
 
 def model_id(vs):
@@ -392,12 +384,8 @@ def parts_clear(scene):
         part_remove(scene, "WHEELS")
 
 
-PREFIX_TYPES = {"fbmp": "FRONT_BUMPER", "rbmp": "REAR_BUMPER", "spl": "SPOILER", "exh": "EXHAUST", "rf": "ROOF",
-                "bnt": "HOOD", "wg": "SIDESKIRT", "wheel": "WHEELS"}
-
-
 def car_parts(mid, dff_name=""):
-    """{тип: [(comp_id, имя, цена)]} деталей, подходящих машине: связи из БД, общие и список машины из CARMODS.DAT"""
+    """{тип: [(comp_id, имя, цена)]} деталей, подходящих машине: CARMODS.DAT, общие диски и связи из tuning.json"""
     d = data()
     ids = set(d["compat"].get(str(mid), [])) | set(d["generic"])
     by_dff = d.get("_by_dff")
@@ -412,10 +400,10 @@ def car_parts(mid, dff_name=""):
         c = d["comps"].get(str(cid))
         if c is None:
             mod = d["mods"].get(str(cid))
-            if not mod or mod[0].split("_")[0] not in PREFIX_TYPES:
+            if not mod or mod[0].split("_")[0] not in carmgr_data.PREFIX_TYPES:
                 continue
-            c = {"n": mod[0], "p": 0, "t": PREFIX_TYPES[mod[0].split("_")[0]]}
-        out.setdefault(c["t"], []).append((cid, c["n"], c["p"]))
+            c = {"n": mod[0], "t": carmgr_data.PREFIX_TYPES[mod[0].split("_")[0]]}
+        out.setdefault(c["t"], []).append((cid, c["n"], c.get("p")))
     for v in out.values():
         v.sort(key=lambda r: (r[1], r[0]))
     return out
@@ -749,6 +737,61 @@ def _money(v):
     return "{:,}".format(int(v)).replace(",", " ")
 
 
+def _title(item_id, name, price):
+    """Подпись кнопки: ID, название и цена, если она есть в дампе"""
+    return "%d  %s" % (item_id, name) if price is None else "%d  %s   %s" % (item_id, name, _money(price))
+
+
+def _cars_of(item_id, table):
+    """ID машин, которым винил (table "links") или деталь (table "compat") присвоены"""
+    d = data()
+    index = d.get("_cars_" + table)
+    if index is None:
+        index = d["_cars_" + table] = {}
+        for mid, ids in d[table].items():
+            for i in ids:
+                index.setdefault(i, []).append(int(mid))
+    return index.get(item_id, [])
+
+
+def _cars_text(mids):
+    """Строки подсказки: ID и название машины"""
+    cars = data()["cars"]
+    return ["Машина: ID %d, %s" % (m, cars[str(m)]["n"] if str(m) in cars else "нет в дампе vehicle_info") for m in sorted(mids)]
+
+
+def vinyl_info(pj_id, mid):
+    """Подсказка винила"""
+    p = data()["pjs"].get(str(pj_id))
+    if p is None:
+        return "Винила с ID %d нет в базе" % pj_id
+    path = pj_file(pj_id, mid)[0]
+    lines = ["Винил %s" % p["n"], "ID винила в базе: %d" % pj_id]
+    lines += _cars_text(_cars_of(pj_id, "links")) or (
+        ["Общий, к одной машине не привязан"] if p["t"] == 0 else ["Машина в базе не указана"])
+    lines.append("Файл: %s" % (os.path.basename(path) if path else "не найден в папке игры"))
+    return "\n".join(lines)
+
+
+def part_info(comp_id):
+    """Подсказка детали или диска"""
+    d = data()
+    comp = d["comps"].get(str(comp_id))
+    mod = d["mods"].get(str(comp_id))
+    if comp is None and mod is None:
+        return "Детали с ID %d нет в файлах игры" % comp_id
+    ptype = comp["t"] if comp else carmgr_data.PREFIX_TYPES.get(mod[0].split("_")[0])
+    lines = ["%s: %s" % ("Диск" if ptype == "WHEELS" else dict(TYPE_TITLES).get(ptype, "Деталь"), comp["n"] if comp else mod[0]),
+             "ID %s: %d" % ("диска" if ptype == "WHEELS" else "детали", comp_id)]
+    lines += _cars_text(_cars_of(comp_id, "compat")) or (
+        ["Подходит всем машинам"] if comp_id in d["generic"] else ["Машина не указана"])
+    if mod:
+        lines.append("Файл: %s.dff%s" % (mod[0], "" if part_files(comp_id)[0] else ", не найден в папке игры"))
+    else:
+        lines.append("Файл: в veh_mods.ide не указан")
+    return "\n".join(lines)
+
+
 def _match(text, row_name, row_id):
     t = text.strip().lower()
     return not t or t in row_name.lower() or t == str(row_id)
@@ -774,6 +817,10 @@ class VSIM_OT_cm_vinyl(Operator):
 
     pj: IntProperty()
 
+    @classmethod
+    def description(cls, context, properties):
+        return vinyl_info(properties.pj, model_id(context.scene.vsim))
+
     def execute(self, context):
         level, msg = vinyl_apply(context.scene, self.pj)
         self.report({level}, msg)
@@ -798,6 +845,10 @@ class VSIM_OT_cm_part(Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     comp: IntProperty()
+
+    @classmethod
+    def description(cls, context, properties):
+        return part_info(properties.comp)
 
     def execute(self, context):
         level, msg = part_install(context.scene, self.comp)
@@ -849,7 +900,13 @@ class VSIM_PT_cm_main(Panel):
         sub.prop(cm, "tint_alpha", text="Opacity")
         lay.operator("vsim.cm_presets", icon='MATERIAL')
         lay.prop(cm, "world_on", toggle=True, icon='WORLD')
-        if not has_data():
+        missing = carmgr_data.missing_tables(data())
+        if missing:
+            col = lay.box().column(align=True)
+            col.label(text="Нет дампов: " + ", ".join(missing), icon='INFO')
+            col.label(text="Положи файлы .sql в папку:")
+            col.label(text=main().dumps_dir())
+        if not (has_vinyls() or has_parts()):
             return
         lay.prop(cm, "search", icon='VIEWZOOM')
         row = lay.row()
@@ -867,7 +924,7 @@ class VSIM_PT_cm_files(Panel):
 
     @classmethod
     def poll(cls, context):
-        return has_data()
+        return has_vinyls() or has_parts()
 
     def draw(self, context):
         lay = self.layout
@@ -901,7 +958,7 @@ class VSIM_PT_cm_vinyl(Panel):
 
     @classmethod
     def poll(cls, context):
-        return has_data()
+        return has_vinyls()
 
     def _rows(self, lay, rows, mid, cm):
         shown = 0
@@ -912,7 +969,7 @@ class VSIM_PT_cm_vinyl(Panel):
             ok = pj_file(pid, mid)[0] is not None
             r = lay.row(align=True)
             r.enabled = ok
-            op = r.operator("vsim.cm_vinyl", text="%s   %s" % (pname, _money(price)),
+            op = r.operator("vsim.cm_vinyl", text=_title(pid, pname, price),
                             icon='CHECKMARK' if cm.vinyl == pid else ('NONE' if ok else 'ERROR'),
                             depress=(cm.vinyl == pid))
             op.pj = pid
@@ -942,7 +999,7 @@ class VSIM_PT_cm_parts(Panel):
 
     @classmethod
     def poll(cls, context):
-        return has_data()
+        return has_parts()
 
     def draw(self, context):
         lay = self.layout
@@ -967,7 +1024,7 @@ class VSIM_PT_cm_parts(Panel):
                 ok = part_files(cid)[0] is not None
                 r = col.row(align=True)
                 r.enabled = ok
-                op = r.operator("vsim.cm_part", text="%s   %s" % (cname, _money(price)),
+                op = r.operator("vsim.cm_part", text=_title(cid, cname, price),
                                 icon='CHECKMARK' if cur == cid else ('NONE' if ok else 'ERROR'),
                                 depress=(cur == cid))
                 op.comp = cid
