@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PrevVehToRenderRadmir",
     "author": "Stanislav B.",
-    "version": (1, 5),
+    "version": (1, 6),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > PrevVehToRenderRadmir",
     "description": "Превью машины по handling.cfg и vehicles.ide: флаги, колёса, открытие дверей, капота и багажника",
@@ -1070,6 +1070,9 @@ class VSIM_OT_vs_load(Operator):
         if vs.auto_wheels:
             level, msg = apply_wheels(context)
             self.report({level}, msg)
+        from . import game_textures
+        if game_textures.enabled():
+            game_textures.fill()    # модель могли импортировать раньше, чем указали папку игры
         hl_apply(context.scene)     # линзы vehiclelights128 без окраски маркерным цветом
         return {'FINISHED'}
 
@@ -1571,8 +1574,10 @@ def import_tuning_wheel(context):
     except Exception as e:
         return None, "Не удалось импортировать через DragonFF: %s" % e
     new = [bpy.data.objects[n] for n in bpy.data.objects.keys() if n not in before]
-    from . import carmgr
+    from . import carmgr, game_textures
     carmgr.dedupe_materials(new, before_mats, before_imgs)
+    if game_textures.enabled():
+        game_textures.fill()
     meshes = [o for o in new if o.type == 'MESH']
     if not meshes:
         return None, "В %s нет мешей" % os.path.basename(path)
@@ -2417,6 +2422,9 @@ class VSIM_Prefs(AddonPreferences):
     dumps_dir: StringProperty(
         name="SQL dumps folder", subtype='DIR_PATH', default="",
         description="Папка с дампами vehicle_info, paintjobs и paintjobs_vehicle для Car Manager. Пусто: BlenderHassleAddons в папке «Документы»")
+    auto_textures: BoolProperty(
+        name="Load game textures on DFF import", default=True,
+        description="После импорта DFF подставлять текстуры из TXD машины и vehicle.txd в папке игры. Уже назначенные не меняются")
     auto_update: BoolProperty(
         name="Update from GitHub automatically", default=True,
         description="При запуске Blender проверяет новую версию аддона на GitHub и ставит её. Работать она начинает со следующего запуска Blender")
@@ -2435,6 +2443,7 @@ class VSIM_Prefs(AddonPreferences):
             for fname in ("handling.cfg", "vehicles.ide"):
                 p = find_in_game(root, fname, ("customsaa2",))
                 col.label(text=p if p else "%s: не найден" % fname, icon='CHECKMARK' if p else 'ERROR')
+        lay.prop(self, "auto_textures")
         lay.prop(self, "dumps_dir")
         from . import carmgr, carmgr_data
         col = lay.column(align=True)
@@ -2488,6 +2497,15 @@ class VSIM_PT_vs_main(Panel):
         col.prop(vs, "auto_wheels")
         if vs.status:
             self.layout.label(text=vs.status)
+        from . import game_textures
+        lost = game_textures.missing
+        if lost:
+            col = self.layout.box().column(align=True)
+            col.label(text="Нет текстур в файлах игры: %d" % len(lost), icon='ERROR')
+            for name in lost[:10]:
+                col.label(text=name)
+            if len(lost) > 10:
+                col.label(text="Весь список в консоли")
 
 
 # флаги модели, которые относятся к открытию двери, капота, багажника
@@ -3015,9 +3033,10 @@ def register():
     for cls in classes:
         bpy.utils.register_class(cls)
     bpy.types.Scene.vsim = PointerProperty(type=VSIM_VehSimProps)
-    from . import carmgr, carmgr_data, updater
+    from . import carmgr, carmgr_data, game_textures, updater
     carmgr_data.remove_bundled_base()
     carmgr.register()
+    game_textures.register()
     updater.register()
     addon = bpy.context.preferences.addons.get(__name__)
     if old_dir and addon is not None and not addon.preferences.game_dir:
@@ -3025,8 +3044,9 @@ def register():
 
 
 def unregister():
-    from . import carmgr, updater
+    from . import carmgr, game_textures, updater
     updater.unregister()
+    game_textures.unregister()
     carmgr.unregister()
     del bpy.types.Scene.vsim
     for cls in reversed(classes):
