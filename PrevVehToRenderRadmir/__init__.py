@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PrevVehToRenderRadmir",
     "author": "Stanislav B.",
-    "version": (1, 8),
+    "version": (1, 9),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > PrevVehToRenderRadmir",
     "description": "Превью машины по handling.cfg и vehicles.ide: флаги, колёса, открытие дверей, капота и багажника",
@@ -1070,9 +1070,10 @@ class VSIM_OT_vs_load(Operator):
         if vs.auto_wheels:
             level, msg = apply_wheels(context)
             self.report({level}, msg)
-        from . import game_textures
+        from . import game_textures, transparency
         if game_textures.enabled():
             game_textures.fill()    # модель могли импортировать раньше, чем указали папку игры
+        transparency.apply()
         hl_apply(context.scene)     # линзы vehiclelights128 без окраски маркерным цветом
         return {'FINISHED'}
 
@@ -1574,10 +1575,11 @@ def import_tuning_wheel(context):
     except Exception as e:
         return None, "Не удалось импортировать через DragonFF: %s" % e
     new = [bpy.data.objects[n] for n in bpy.data.objects.keys() if n not in before]
-    from . import carmgr, game_textures
+    from . import carmgr, game_textures, transparency
     carmgr.dedupe_materials(new, before_mats, before_imgs)
     if game_textures.enabled():
         game_textures.fill()
+    transparency.apply()
     meshes = [o for o in new if o.type == 'MESH']
     if not meshes:
         return None, "В %s нет мешей" % os.path.basename(path)

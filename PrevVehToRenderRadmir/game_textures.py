@@ -141,14 +141,16 @@ def enabled():
 
 
 def _run():
-    """После импорта. Шаг отмены свой, иначе Ctrl+Z следующего действия убрал бы и текстуры"""
-    if not enabled() or bpy.context.mode != 'OBJECT':
+    """После импорта: текстуры, затем прозрачность. Шаг отмены свой, иначе Ctrl+Z следующего действия убрал бы и текстуры"""
+    from . import transparency
+    if bpy.context.mode != 'OBJECT':
         return None
-    if fill():
+    count = fill() if enabled() else 0
+    if transparency.apply() + count:
         windows = bpy.context.window_manager.windows
         if windows:
             with bpy.context.temp_override(window=windows[0]):
-                bpy.ops.ed.undo_push(message="Game textures")
+                bpy.ops.ed.undo_push(message="Game materials")
     return None
 
 

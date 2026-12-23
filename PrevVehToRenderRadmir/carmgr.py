@@ -8,7 +8,7 @@ from bpy.props import BoolProperty, FloatProperty, FloatVectorProperty, IntPrope
 from bpy.types import Operator, Panel, PropertyGroup
 from mathutils import Matrix
 
-from . import carmgr_data, game_textures, txd_reader
+from . import carmgr_data, game_textures, transparency, txd_reader
 
 CAT = "Car Manager"
 
@@ -389,6 +389,7 @@ def part_install(scene, comp_id):
         print("[Car Manager] материалы не слиты:\n  " + "\n  ".join(notes))
     if game_textures.enabled():
         game_textures.fill()
+    transparency.apply()
     m.hl_apply(scene)
     apply_colors(scene)
     if scene.vsim_cm.tint_on:
