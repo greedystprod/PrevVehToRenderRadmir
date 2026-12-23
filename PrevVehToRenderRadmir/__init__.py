@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PrevVehToRenderRadmir",
     "author": "Stanislav B.",
-    "version": (1, 9),
+    "version": (1, 10),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > PrevVehToRenderRadmir",
     "description": "Превью машины по handling.cfg и vehicles.ide: флаги, колёса, открытие дверей, капота и багажника",
@@ -1070,11 +1070,12 @@ class VSIM_OT_vs_load(Operator):
         if vs.auto_wheels:
             level, msg = apply_wheels(context)
             self.report({level}, msg)
-        from . import game_textures, transparency
+        from . import colors, game_textures, transparency
         if game_textures.enabled():
             game_textures.fill()    # модель могли импортировать раньше, чем указали папку игры
         transparency.apply()
         hl_apply(context.scene)     # линзы vehiclelights128 без окраски маркерным цветом
+        colors.apply(context.scene)
         return {'FINISHED'}
 
 
@@ -1517,8 +1518,8 @@ def tuning_install(context):
         src["vsim_hidden"] = True
         src.hide_set(True)
     level, msg = apply_wheels(context)
-    from . import carmgr
-    carmgr.apply_colors(scene)         # цвета Primary и Secondary из Car Manager ложатся и на новый диск
+    from . import colors
+    colors.apply(scene)         # цвета Primary и Secondary из Car Manager ложатся и на новый диск
     return level, "Тюнинг-диск %s установлен. %s" % (src.name, msg)
 
 
@@ -3046,7 +3047,8 @@ def register():
 
 
 def unregister():
-    from . import carmgr, game_textures, updater
+    from . import carmgr, colors, game_textures, updater
+    colors.unguard_export()
     updater.unregister()
     game_textures.unregister()
     carmgr.unregister()

@@ -154,9 +154,20 @@ def _run():
     return None
 
 
+def _refresh():
+    """Цвет или альфу поменяли в панели DragonFF"""
+    from . import colors, transparency
+    if bpy.context.mode == 'OBJECT':
+        transparency.apply()
+        colors.refresh(bpy.context.scene)
+    return None
+
+
 @persistent
-def _on_update(_scene, _depsgraph=None):
+def _on_update(_scene, depsgraph=None):
     n = len(bpy.data.materials)
+    if depsgraph is not None and depsgraph.id_type_updated('MATERIAL') and not bpy.app.timers.is_registered(_refresh):
+        bpy.app.timers.register(_refresh, first_interval=RUN_DELAY)
     if n > _seen["materials"] and not bpy.app.timers.is_registered(_run):
         bpy.app.timers.register(_run, first_interval=RUN_DELAY)
     _seen["materials"] = n
@@ -166,6 +177,8 @@ def _on_update(_scene, _depsgraph=None):
 def _on_load(*_args):
     _seen["materials"] = len(bpy.data.materials)
     missing.clear()
+    from . import colors
+    colors.guard_export()       # в файле уже могут быть окрашенные материалы
 
 
 def register():
@@ -177,7 +190,8 @@ def register():
 def unregister():
     bpy.app.handlers.depsgraph_update_post.remove(_on_update)
     bpy.app.handlers.load_post.remove(_on_load)
-    if bpy.app.timers.is_registered(_run):
-        bpy.app.timers.unregister(_run)
+    for timer in (_run, _refresh):
+        if bpy.app.timers.is_registered(timer):
+            bpy.app.timers.unregister(timer)
     _index_cache.clear()
     _ide_cache.clear()

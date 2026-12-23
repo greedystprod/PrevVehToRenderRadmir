@@ -73,18 +73,24 @@ def _set_mode(mt, mode):
         mt.blend_method = mode
 
 
-def _setup(mt, objects, cache):
-    """True, если материал настроен заново"""
+def _state(mt):
+    """(BSDF, узел текстуры, альфа цвета, строка состояния), None если настраивать нечего"""
     bsdf, tex = _parts(mt)
     if bsdf is None:
-        return False
+        return None
     # альфу цвета показывает и экспортирует DragonFF, здесь она только читается
     const = mt.node_tree.nodes.get("DragonFF_BaseColorConst")       # так её хранит наш DragonFF, стандартный в самом BSDF
     color = (const.outputs[0] if const is not None else bsdf.inputs["Base Color"]).default_value[3]
-    vinyl = tex is not None and "vsim_pj_orig" in tex
-    state = "%.3f|%s" % (color, tex.image.name if tex is not None and not vinyl else "")
-    if mt.get(KEY) == state or vinyl and KEY in mt:
-        return False
+    if tex is not None and "vsim_pj_orig" in tex:       # стоит винил: считается родная текстура
+        name = tex["vsim_pj_orig"]
+    else:
+        name = tex.image.name if tex is not None else ""
+    state = "%.3f|%s" % (color, name)
+    return None if mt.get(KEY) == state else (bsdf, tex, color, state)
+
+
+def _setup(mt, found, objects, cache):
+    bsdf, tex, color, state = found
     mt[KEY] = state
     nt, socket = mt.node_tree, bsdf.inputs["Alpha"]
     node = nt.nodes.get(NODE)
@@ -103,12 +109,10 @@ def _setup(mt, objects, cache):
     alpha = _alpha_map(tex.image, cache) if tex is not None else None
     semi, empty = _shares(mt, objects, alpha) if alpha is not None and color >= OPAQUE_FROM else (0.0, 0.0)
     _set_mode(mt, 'BLEND' if color < OPAQUE_FROM or semi > SEMI_SHARE else 'CLIP' if semi + empty > CUT_SHARE else 'OPAQUE')
-    return True
 
 
-def apply():
-    """Настраивает материалы моделей из коллекций *.dff. Уже настроенные не трогает, ручной Blend Mode остаётся.
-    Возвращает число настроенных"""
+def dff_materials():
+    """{материал: {объекты}} моделей из коллекций *.dff"""
     objects = {o for col in bpy.data.collections if re.match(r".+\.dff(\.\d+)?$", col.name.lower())
                for o in col.all_objects if o.type == 'MESH'}
     users = {}
@@ -117,12 +121,22 @@ def apply():
             mt = slot.material
             if mt is not None and mt.node_tree and mt.library is None:
                 users.setdefault(mt, set()).add(o)
+    return users
+
+
+def apply():
+    """Настраивает материалы моделей из коллекций *.dff. Уже настроенные не трогает, ручной Blend Mode остаётся.
+    Возвращает число настроенных"""
+    todo = [(mt, found, objs) for mt, objs in dff_materials().items() for found in [_state(mt)] if found]
+    if not todo:
+        return 0
     from . import carmgr
     tinted = [s for s in bpy.data.scenes if s.vsim_cm.tint_on]
     for scene in tinted:                # тонировка кладётся поверх родной прозрачности
         carmgr.tint_clear(scene)
     cache = {}
-    count = sum(_setup(mt, objs, cache) for mt, objs in users.items())
+    for mt, found, objs in todo:
+        _setup(mt, found, objs, cache)
     for scene in tinted:
         carmgr.tint_apply(scene)
-    return count
+    return len(todo)

@@ -8,7 +8,7 @@ from bpy.props import BoolProperty, FloatProperty, FloatVectorProperty, IntPrope
 from bpy.types import Operator, Panel, PropertyGroup
 from mathutils import Matrix
 
-from . import carmgr_data, game_textures, transparency, txd_reader
+from . import carmgr_data, colors, game_textures, transparency, txd_reader
 
 CAT = "Car Manager"
 
@@ -391,7 +391,7 @@ def part_install(scene, comp_id):
         game_textures.fill()
     transparency.apply()
     m.hl_apply(scene)
-    apply_colors(scene)
+    colors.apply(scene)
     if scene.vsim_cm.tint_on:
         tint_apply(scene)
     if scene.vsim_cm.vinyl:
@@ -467,31 +467,11 @@ def car_vinyls(mid):
 # ------------------------------------------------------------------ интерфейс
 
 # цвет красит материалы, у которых в названии есть prim (primary) или sec (secondary)
-COLOR_WORDS = {"primary": "prim", "secondary": "sec"}
-COLOR_DEFAULT = {"primary": (0.0452, 1.0, 0.0), "secondary": (1.0, 0.0452, 0.0)}
-
-
-def apply_colors(scene):
-    """Красит все материалы сцены, у которых в названии prim или sec. Возвращает число материалов"""
-    cm = scene.vsim_cm
-    n = 0
-    for mt in bpy.data.materials:
-        if not mt.node_tree:
-            continue
-        for key, word in COLOR_WORDS.items():
-            if word not in mt.name.lower():
-                continue
-            col = tuple(getattr(cm, key)) + (1.0,)
-            mt.diffuse_color = col
-            node = mt.node_tree.nodes.get("DragonFF_BaseColorConst")
-            if node is not None:
-                node.outputs[0].default_value = col
-            n += 1
-    return n
+COLOR_DEFAULT = (1.0, 1.0, 1.0)     # белый: текстура кузова и винил видны как есть
 
 
 def _on_color(self, context):
-    apply_colors(context.scene)
+    colors.apply_paint(context.scene)
 
 
 
@@ -765,11 +745,11 @@ class VSIM_CarMgrProps(PropertyGroup):
                           description="Своя прозрачность стекла вместо родной из DFF. Выключение возвращает родную")
     tint_alpha: FloatProperty(name="Opacity", min=0.0, max=1.0, default=0.7, precision=2, subtype='FACTOR', update=_on_tint,
                               description="Непрозрачность стекла: 0 прозрачное, 1 глухое")
-    primary: FloatVectorProperty(name="Primary", subtype='COLOR', size=3, min=0.0, max=1.0, default=COLOR_DEFAULT["primary"],
-                                 description="Цвет всех материалов сцены, в названии которых есть prim (primary)",
+    primary: FloatVectorProperty(name="Primary", subtype='COLOR', size=3, min=0.0, max=1.0, default=COLOR_DEFAULT,
+                                 description="Цвет всех материалов сцены, с маркером основного цвета кузова или с названием на prim",
                                  update=_on_color)
-    secondary: FloatVectorProperty(name="Secondary", subtype='COLOR', size=3, min=0.0, max=1.0, default=COLOR_DEFAULT["secondary"],
-                                   description="Цвет всех материалов сцены, в названии которых есть sec (secondary)",
+    secondary: FloatVectorProperty(name="Secondary", subtype='COLOR', size=3, min=0.0, max=1.0, default=COLOR_DEFAULT,
+                                   description="Цвет всех материалов сцены, с маркером второго цвета кузова или с названием на sec",
                                    update=_on_color)
     search: StringProperty(name="Search", description="Фильтр списков винилов и деталей по названию или ID", default="")
     vinyl: IntProperty(default=0)
