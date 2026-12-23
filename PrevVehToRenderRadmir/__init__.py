@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PrevVehToRenderRadmir",
     "author": "Stanislav B.",
-    "version": (1, 2),
+    "version": (1, 3),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > PrevVehToRenderRadmir",
     "description": "Превью машины по handling.cfg и vehicles.ide: флаги, колёса, открытие дверей, капота и багажника",
@@ -2412,7 +2412,9 @@ class VSIM_Prefs(AddonPreferences):
 
     def draw(self, context):
         lay = self.layout
+        from . import updater
         lay.prop(self, "auto_update")
+        updater.draw_prefs(lay)
         lay.prop(self, "game_dir")
         root = bpy.path.abspath(self.game_dir).strip()
         col = lay.column(align=True)
