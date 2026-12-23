@@ -13,7 +13,9 @@ from mathutils import Matrix
 from . import txd_reader
 
 _DATA = {}
-DATA_FILE = os.path.join(os.path.dirname(__file__), "carmgr_data.json")
+DATA_FILES = tuple(os.path.join(os.path.dirname(__file__), f) for f in (
+    "carmgr_data.json",       # своя база с ценами: если лежит рядом, берётся она. В репозиторий и обновления не входит
+    "carmgr_base.json"))      # база из аддона, без цен
 DATA_KEYS = ("cars", "pjs", "links", "comps", "generic", "compat", "mods", "carmods")
 CAT = "Car Manager"
 
@@ -33,16 +35,21 @@ def main():
     return importlib.import_module(__package__)
 
 
+def _data_file():
+    return next((f for f in DATA_FILES if os.path.isfile(f)), None)
+
+
 def has_data():
-    """База винилов и тюнинга в аддон не входит. Без неё списки винилов и деталей скрыты"""
-    return os.path.isfile(DATA_FILE)
+    """Без базы списки винилов и деталей скрыты"""
+    return _data_file() is not None
 
 
 def data():
-    if not has_data():
+    path = _data_file()
+    if path is None:
         return {k: {} for k in DATA_KEYS}
     if not _DATA:
-        with open(DATA_FILE, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8") as f:
             raw = json.load(f)
         for c in raw["cars"].values():
             c["n"] = (c.get("n") or "").strip()
@@ -414,8 +421,8 @@ def car_parts(mid, dff_name=""):
             mod = d["mods"].get(str(cid))
             if not mod or mod[0].split("_")[0] not in PREFIX_TYPES:
                 continue
-            c = {"n": mod[0], "p": 0, "t": PREFIX_TYPES[mod[0].split("_")[0]]}
-        out.setdefault(c["t"], []).append((cid, c["n"], c["p"]))
+            c = {"n": mod[0], "t": PREFIX_TYPES[mod[0].split("_")[0]]}
+        out.setdefault(c["t"], []).append((cid, c["n"], c.get("p")))
     for v in out.values():
         v.sort(key=lambda r: (r[1], r[0]))
     return out
@@ -424,11 +431,11 @@ def car_parts(mid, dff_name=""):
 def car_vinyls(mid):
     """(индивидуальные, общие): списки (pj_id, имя, цена)"""
     d = data()
-    own = [(p, d["pjs"][str(p)]["n"], d["pjs"][str(p)]["p"]) for p in d["links"].get(str(mid), []) if str(p) in d["pjs"]]
+    own = [(p, d["pjs"][str(p)]["n"], d["pjs"][str(p)].get("p")) for p in d["links"].get(str(mid), []) if str(p) in d["pjs"]]
     car = d["cars"].get(str(mid), {})
     common = []
     if not car.get("nopj"):
-        common = [(int(k), v["n"], v["p"]) for k, v in d["pjs"].items() if v["t"] == 0 and v["n"] != "none"]
+        common = [(int(k), v["n"], v.get("p")) for k, v in d["pjs"].items() if v["t"] == 0 and v["n"] != "none"]
         common.sort(key=lambda r: (len(r[1]), r[1]))
     return own, common
 
@@ -749,6 +756,11 @@ def _money(v):
     return "{:,}".format(int(v)).replace(",", " ")
 
 
+def _title(name, price):
+    """Подпись кнопки: цена есть только в своей базе"""
+    return name if price is None else "%s   %s" % (name, _money(price))
+
+
 def _match(text, row_name, row_id):
     t = text.strip().lower()
     return not t or t in row_name.lower() or t == str(row_id)
@@ -912,7 +924,7 @@ class VSIM_PT_cm_vinyl(Panel):
             ok = pj_file(pid, mid)[0] is not None
             r = lay.row(align=True)
             r.enabled = ok
-            op = r.operator("vsim.cm_vinyl", text="%s   %s" % (pname, _money(price)),
+            op = r.operator("vsim.cm_vinyl", text=_title(pname, price),
                             icon='CHECKMARK' if cm.vinyl == pid else ('NONE' if ok else 'ERROR'),
                             depress=(cm.vinyl == pid))
             op.pj = pid
@@ -967,7 +979,7 @@ class VSIM_PT_cm_parts(Panel):
                 ok = part_files(cid)[0] is not None
                 r = col.row(align=True)
                 r.enabled = ok
-                op = r.operator("vsim.cm_part", text="%s   %s" % (cname, _money(price)),
+                op = r.operator("vsim.cm_part", text=_title(cname, price),
                                 icon='CHECKMARK' if cur == cid else ('NONE' if ok else 'ERROR'),
                                 depress=(cur == cid))
                 op.comp = cid
