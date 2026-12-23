@@ -5,12 +5,14 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import threading
 import urllib.error
 import urllib.request
 import zipfile
 
+import addon_utils
 import bpy
 from bpy.types import Operator
 
@@ -167,7 +169,7 @@ def _job_update():
         except zipfile.BadZipFile:
             raise UpdateError("Архив скачался битым, попробуйте ещё раз")
     install_files(files)
-    _status.update(state="installed", text="Установлена %s, перезапустите Blender" % tag)
+    _status.update(state="ready", text="Установлена %s, перезапустите Blender" % tag)
 
 
 def _run(job):
@@ -179,12 +181,34 @@ def _run(job):
         _status.update(state="error", text="Ошибка обновления: %s" % e)
 
 
+def _reload_addon():
+    """Включает только что установленную версию без перезапуска Blender. Не запустилась: возвращает прошлую"""
+    def restart():
+        addon_utils.disable(ADDON_ID)
+        for name in [n for n in sys.modules if n == ADDON_ID or n.startswith(ADDON_ID + ".")]:
+            del sys.modules[name]
+        return addon_utils.enable(ADDON_ID)
+
+    backup = backup_dir()
+    if restart() is None:
+        print("[Update] новая версия не запустилась, возвращаю прошлую")
+        _restore(backup)
+        restart()
+    for win in bpy.context.window_manager.windows:
+        for area in win.screen.areas:
+            area.tag_redraw()
+
+
 def _redraw():
     """Перерисовывает панель, пока идёт фоновая работа"""
     for win in bpy.context.window_manager.windows:
         for area in win.screen.areas:
             if area.type == 'PREFERENCES':
                 area.tag_redraw()
+    if _status["state"] == "ready":
+        _status["state"] = "installed"
+        _reload_addon()
+        return None
     return 0.3 if _status["state"] == "busy" else None
 
 

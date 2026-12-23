@@ -60,6 +60,8 @@ def _setup(mt, scene):
         color = paint
     elif _is_service(rgb):
         color = None
+    elif rgb == (255, 255, 255):                    # перевод в линейный даёт для белого не ровно 1.0
+        color = (1.0, 1.0, 1.0)
     else:                                           # в DFF цвет записан в sRGB, а узлы считают в линейном
         color = tuple(Color([c / 255 for c in rgb]).from_srgb_to_scene_linear())
     if mt.get(KEY) != 1:
