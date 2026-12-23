@@ -1,0 +1,31 @@
+# Когда в main попадает новая версия из bl_info, собирает архив аддона и публикует релиз.
+# Аддон у команды берёт обновления из последнего релиза.
+name: Release
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish release for a new version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -m compileall -q PrevVehToRenderRadmir
+          tag=v$(python3 - <<'PY'
+          import ast
+          tree = ast.parse(open("PrevVehToRenderRadmir/__init__.py", encoding="utf-8").read())
+          info = next(n.value for n in tree.body if isinstance(n, ast.Assign) and n.targets[0].id == "bl_info")
+          print(".".join(map(str, ast.literal_eval(info)["version"])))
+          PY
+          )
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag уже опубликован"
+            exit 0
+          fi
+          zip -r PrevVehToRenderRadmir.zip PrevVehToRenderRadmir -x '*/__pycache__/*'
+          gh release create "$tag" PrevVehToRenderRadmir.zip --target "$GITHUB_SHA" --title "$tag" --notes "$(git log -1 --pretty=%B | grep -vE '^(Co-Authored-By|Claude-Session):')"
