@@ -312,8 +312,19 @@ def part_remove(scene, ptype):
             del o["vsim_part_hidden"]
 
 
+def component(comp_id):
+    """Название, тип и цена детали: из tuning.json, а без него по имени DFF в veh_mods.ide. None, если такой нет"""
+    d = data()
+    comp = d["comps"].get(str(comp_id))
+    if comp is None and str(comp_id) in d["mods"]:
+        name = d["mods"][str(comp_id)][0]
+        ptype = carmgr_data.PREFIX_TYPES.get(name.split("_")[0])
+        comp = {"n": name, "t": ptype} if ptype else None
+    return comp
+
+
 def part_install(scene, comp_id):
-    comps = data()["comps"].get(str(comp_id))
+    comps = component(comp_id)
     if comps is None:
         return 'ERROR', "Неизвестная деталь %s" % comp_id
     ptype = comps["t"]
@@ -399,12 +410,9 @@ def car_parts(mid, dff_name=""):
         ids.update(by_dff.get(stem.lower(), []))
     out = {}
     for cid in ids:
-        c = d["comps"].get(str(cid))
+        c = component(cid)
         if c is None:
-            mod = d["mods"].get(str(cid))
-            if not mod or mod[0].split("_")[0] not in carmgr_data.PREFIX_TYPES:
-                continue
-            c = {"n": mod[0], "t": carmgr_data.PREFIX_TYPES[mod[0].split("_")[0]]}
+            continue
         out.setdefault(c["t"], []).append((cid, c["n"], c.get("p")))
     for v in out.values():
         v.sort(key=lambda r: (r[1], r[0]))
@@ -778,12 +786,12 @@ def vinyl_info(pj_id, mid):
 def part_info(comp_id):
     """Подсказка детали или диска"""
     d = data()
-    comp = d["comps"].get(str(comp_id))
+    comp = component(comp_id)
     mod = d["mods"].get(str(comp_id))
-    if comp is None and mod is None:
+    if comp is None:
         return "Детали с ID %d нет в файлах игры" % comp_id
-    ptype = comp["t"] if comp else carmgr_data.PREFIX_TYPES.get(mod[0].split("_")[0])
-    lines = ["%s: %s" % ("Диск" if ptype == "WHEELS" else dict(TYPE_TITLES).get(ptype, "Деталь"), comp["n"] if comp else mod[0]),
+    ptype = comp["t"]
+    lines = ["%s: %s" % ("Диск" if ptype == "WHEELS" else dict(TYPE_TITLES).get(ptype, "Деталь"), comp["n"]),
              "ID %s: %d" % ("диска" if ptype == "WHEELS" else "детали", comp_id)]
     lines += _cars_text(_cars_of(comp_id, "compat")) or (
         ["Подходит всем машинам"] if comp_id in d["generic"] else ["Машина не указана"])
