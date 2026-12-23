@@ -12,11 +12,13 @@ from . import carmgr_data, game_textures, txd_reader
 
 CAT = "Car Manager"
 
-# тип детали -> какие родные узлы кузова она заменяет (по началу имени объекта)
-TYPE_HIDES = {
-    "FRONT_BUMPER": ("bump_front_ok", "bump_front_dam"),
-    "REAR_BUMPER": ("bump_rear_ok", "bump_rear_dam"),
-}
+# Место детали, как в игре: начало имени DFF -> узел модели машины.
+# ug_* это точки крепления, деталь добавляется к кузову
+UPGRADE_FRAMES = {"bnt": "ug_bonnet", "bntl": "ug_bonnet_left", "bntr": "ug_bonnet_right", "spl": "ug_spoiler",
+                  "wg_l": "ug_wing_left", "wg_r": "ug_wing_right", "fbb": "ug_frontbullbar", "bbb": "ug_backbullbar",
+                  "lgt": "ug_lights", "rf": "ug_roof", "nto": "ug_nitro"}
+# эти детали заменяют собой всё, что висит на узле
+REPLACE_FRAMES = {"fbmp": "bump_front_dummy", "rbmp": "bump_rear_dummy", "exh": "exhaust_ok"}
 TYPE_TITLES = (
     ("FRONT_BUMPER", "Передний бампер"), ("REAR_BUMPER", "Задний бампер"), ("SPOILER", "Спойлер"),
     ("EXHAUST", "Обвес exh (юбки, кузов, выхлоп)"), ("ROOF", "Крыша"), ("HOOD", "Капот"), ("SIDESKIRT", "Пороги"),
@@ -323,6 +325,25 @@ def component(comp_id):
     return comp
 
 
+def _part_frame(root, dff_name):
+    """(объект-узел, заменяет ли деталь родные меши, имя узла) для детали по имени её DFF"""
+    low = dff_name.lower()
+    prefix = low[:4] if low.startswith(("wg_l", "wg_r")) else low.split("_")[0]
+    replaces = prefix in REPLACE_FRAMES
+    want = REPLACE_FRAMES.get(prefix) or UPGRADE_FRAMES.get(prefix)
+    if want is None:
+        return None, False, ""
+    base = main()._base
+    names = {}
+    for o in _walk(root):
+        if "vsim_part" not in o:
+            names.setdefault(base(o.name).lower(), o)
+    if want == "exhaust_ok" and want not in names:
+        # меши exh_* сделаны от начала координат chassis, родного выхлопа отдельным мешем у машины нет
+        return names.get("chassis"), False, want
+    return names.get(want), replaces, want
+
+
 def part_install(scene, comp_id):
     comps = component(comp_id)
     if comps is None:
@@ -341,6 +362,11 @@ def part_install(scene, comp_id):
     root = _root(scene)
     if root is None:
         return 'ERROR', "Сначала загрузи машину (нет дамми колёс)"
+    dff_name = os.path.splitext(os.path.basename(dff))[0]
+    frame, replaces, frame_name = _part_frame(root, dff_name)
+    if frame is None:
+        return 'ERROR', ("В модели нет узла %s, деталь %s ставить некуда" % (frame_name, dff_name) if frame_name
+                         else "Не знаю, куда ставится деталь %s" % dff_name)
     part_remove(scene, ptype)
     before = set(bpy.data.objects.keys())
     before_mats = set(bpy.data.materials.keys())
@@ -369,24 +395,30 @@ def part_install(scene, comp_id):
         tint_apply(scene)
     if scene.vsim_cm.vinyl:
         vinyl_apply(scene, scene.vsim_cm.vinyl)     # материалы remap новой детали тоже получают винил
-    # части лежат в координатах машины: цепляем верхние объекты к корню без смещения
-    for o in new:
+    # Игра берёт у детали только меш и ставит его ровно в узел машины, положение из DFF детали не учитывается
+    bpy.context.view_layer.update()
+    meshes = [o for o in new if o.type == 'MESH']
+    origin = meshes[0].matrix_world.inverted_safe()
+    places = [origin @ o.matrix_world for o in meshes]
+    for o, place in zip(meshes, places):
         o["vsim_part"] = int(comp_id)
         o["vsim_part_type"] = ptype
-        if o.parent is None or o.parent not in new:
-            o.parent = root
-            o.matrix_parent_inverse = Matrix.Identity(4)
-    prefixes = TYPE_HIDES.get(ptype, ())
+        o.parent = frame
+        o.matrix_parent_inverse = Matrix.Identity(4)
+        o.matrix_basis = place
+    for o in new:
+        if o.type != 'MESH':
+            _drop(o)
     hidden = 0
-    if prefixes:
-        for o in _walk(root):
+    if replaces:
+        for o in _walk(frame):
             if "vsim_part" in o or o.type != 'MESH':
                 continue
-            if any(m._base(o.name).lower().startswith(p) for p in prefixes) and _in_view_layer(o) and not o.hide_get():
+            if _in_view_layer(o) and not o.hide_get():
                 o["vsim_part_hidden"] = ptype
                 o.hide_set(True)
                 hidden += 1
-    return 'INFO', "Деталь %s установлена%s%s" % (comps["n"], ", родных узлов скрыто: %d" % hidden if hidden else "",
+    return 'INFO', "Деталь %s установлена на %s%s%s" % (comps["n"], m._base(frame.name), ", родных узлов скрыто: %d" % hidden if hidden else "",
                                               ", материалов заменено на уже имеющиеся: %d" % swapped if swapped else "")
 
 
