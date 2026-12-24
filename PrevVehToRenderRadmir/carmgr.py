@@ -2,9 +2,10 @@
 import importlib
 import math
 import os
+import re
 
 import bpy
-from bpy.props import BoolProperty, FloatProperty, FloatVectorProperty, IntProperty, StringProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, StringProperty
 from bpy.types import Operator, Panel, PropertyGroup
 from mathutils import Matrix
 
@@ -430,6 +431,11 @@ def parts_clear(scene):
         part_remove(scene, "WHEELS")
 
 
+def _name_key(name):
+    """Числа в названии сравниваются как числа: 2 раньше 10"""
+    return [int(x) if x.isdecimal() else x for x in re.split(r"([0-9]+)", name.lower())]
+
+
 def car_parts(mid, dff_name=""):
     """{тип: [(comp_id, имя, цена)]} деталей, подходящих машине: CARMODS.DAT, общие диски и связи из tuning.json"""
     d = data()
@@ -448,7 +454,7 @@ def car_parts(mid, dff_name=""):
             continue
         out.setdefault(c["t"], []).append((cid, c["n"], c.get("p")))
     for v in out.values():
-        v.sort(key=lambda r: (r[1], r[0]))
+        v.sort(key=lambda r: (_name_key(r[1]), r[0]))
     return out
 
 
@@ -752,6 +758,9 @@ class VSIM_CarMgrProps(PropertyGroup):
                                    description="Цвет всех материалов сцены, с маркером второго цвета кузова или с названием на sec",
                                    update=_on_color)
     search: StringProperty(name="Search", description="Фильтр списков винилов и деталей по названию или ID", default="")
+    sort: EnumProperty(name="Sort", default='NAME', items=[
+        ('ID', "ID", "Детали по порядку ID"),
+        ('NAME', "Name", "Детали по названию из базы, без базы по имени DFF. Номер 2 стоит раньше 10")])
     vinyl: IntProperty(default=0)
     wheel: IntProperty(default=0)
 
@@ -1032,10 +1041,15 @@ class VSIM_PT_cm_parts(Panel):
             return
         parts = car_parts(mid, context.scene.vsim.car_name)
         inst = _installed(context.scene)
+        row = lay.row(align=True)
+        row.label(text="Sort by")
+        row.prop(cm, "sort", expand=True)
         for t, title in TYPE_TITLES:
             rows = [r for r in parts.get(t, []) if _match(cm.search, r[1], r[0])]
             if not rows:
                 continue
+            if cm.sort == 'ID':
+                rows.sort(key=lambda r: r[0])
             box = lay.box()
             cur = cm.wheel if t == "WHEELS" else (inst[t][0] if t in inst else 0)
             head = box.row()

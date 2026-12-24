@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PrevVehToRenderRadmir",
     "author": "Stanislav B.",
-    "version": (1, 11),
+    "version": (1, 12),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > PrevVehToRenderRadmir",
     "description": "Превью машины по handling.cfg и vehicles.ide: флаги, колёса, открытие дверей, капота и багажника",
@@ -660,6 +660,8 @@ def _build_group():
             default=""),
         "car_name": StringProperty(
             name="Model", description="Имя модели из vehicles.ide, например bmw5m. Если пусто, берётся из имени активного объекта"),
+        "car_query": StringProperty(
+            name="ID or DFF", description="ID машины из vehicles.ide или имя её DFF, например 411 или infernus"),
         "handling_line": StringProperty(
             name="handling", description="Строка handling.cfg, можно править вручную или вставить из буфера", update=_on_line),
         "ide_line": StringProperty(
@@ -2488,6 +2490,7 @@ class VSIM_PT_vs_main(Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = 'PrevVehToRenderRadmir'
+    bl_order = 1        # сверху панель Import car из carload
 
     def draw(self, context):
         vs = context.scene.vsim
@@ -3036,9 +3039,10 @@ def register():
     for cls in classes:
         bpy.utils.register_class(cls)
     bpy.types.Scene.vsim = PointerProperty(type=VSIM_VehSimProps)
-    from . import carmgr, carmgr_data, game_textures, updater
+    from . import carload, carmgr, carmgr_data, game_textures, updater
     carmgr_data.remove_bundled_base()
     carmgr.register()
+    carload.register()
     game_textures.register()
     updater.register()
     addon = bpy.context.preferences.addons.get(__name__)
@@ -3047,10 +3051,11 @@ def register():
 
 
 def unregister():
-    from . import carmgr, colors, game_textures, updater
+    from . import carload, carmgr, colors, game_textures, updater
     colors.unguard_export()
     updater.unregister()
     game_textures.unregister()
+    carload.unregister()
     carmgr.unregister()
     del bpy.types.Scene.vsim
     for cls in reversed(classes):
