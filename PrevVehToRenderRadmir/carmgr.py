@@ -767,11 +767,15 @@ def car_title(mid):
     return car["n"] if car["n"].lower().startswith(brand.lower()) else "%s %s" % (brand, car["n"])
 
 
+CLASS_TITLES = {0: "Эксклюзив", 1: "Низкий класс", 2: "Средний класс", 3: "Высокий класс", 4: "Мото",
+                5: "Воздушный транспорт", 6: "Водный транспорт", 7: "Служебный", 8: "Грузовики", 9: "Кемперы"}    # class_type
+
+
 def car_facts(mid):
     """Что о машине известно из дампа: (длинные строки, короткие), [(подпись, значение)]. Пустые и нулевые пропускаются"""
     car = data()["cars"].get(str(mid), {})
     wide = [("Другое имя", car.get("fake")), ("Цена", car.get("p") and _money(car["p"])),
-            ("Аренда", car.get("rent") and _money(car["rent"]))]
+            ("Автосалон", CLASS_TITLES.get(car.get("class")))]
     narrow = [("Год", car.get("year")), ("Мест", car.get("seats")), ("Бак", car.get("tank")), ("Багажник", car.get("trunk"))]
     return tuple([(label, str(value)) for label, value in rows if value] for rows in (wide, narrow))
 

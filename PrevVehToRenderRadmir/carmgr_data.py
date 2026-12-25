@@ -112,7 +112,7 @@ def _int(row, col):
 def _from_tables(tables):
     cars = {r["modelid"]: {"n": (r.get("name") or "").strip(), "p": _int(r, "price"), "nopj": _int(r, "is_disable_paintjobs"),
                          "brand": _int(r, "brand"), "year": _int(r, "year_issue"), "seats": _int(r, "max_seats"),
-                         "tank": _int(r, "fuel_max"), "trunk": _int(r, "capacity"), "rent": _int(r, "rent_price"),
+                         "tank": _int(r, "fuel_max"), "trunk": _int(r, "capacity"), "class": _int(r, "class_type"),
                          "fake": "" if r.get("fake_name") in (None, "NULL") else r["fake_name"].strip()}
             for r in tables.get("vehicle_info", ())}
     pjs = {r["id"]: {"n": (r.get("name") or "").strip(), "t": _int(r, "type"), "p": _int(r, "price")}
