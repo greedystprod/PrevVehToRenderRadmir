@@ -14,7 +14,7 @@ RUN_DELAY = 0.1             # секунд от импорта до подста
 
 _index_cache = {}           # путь TXD: (время изменения, {имя: текстура})
 _ide_cache = {}             # путь IDE: (время изменения, ({модель: TXD}, {TXD: родительский TXD}))
-_seen = {"materials": 0}
+_seen = {"materials": 0, "objects": 0}
 missing = []                # имена текстур, которых не нашлось при последней подстановке
 
 
@@ -135,6 +135,13 @@ def fill():
     return count
 
 
+def forget():
+    """Забыть прочитанные TXD и список недостающих текстур"""
+    _index_cache.clear()
+    _ide_cache.clear()
+    missing.clear()
+
+
 def enabled():
     addon = bpy.context.preferences.addons.get(__package__)
     return addon is not None and addon.preferences.auto_textures
@@ -154,6 +161,14 @@ def _run():
     return None
 
 
+def _check_car():
+    """Машину удалили или импортировали другую: данные прошлой больше не показываем"""
+    from . import carload
+    if bpy.context.mode == 'OBJECT':
+        carload.forget_stale(bpy.context.scene)
+    return None
+
+
 def _refresh():
     """Цвет или альфу поменяли в панели DragonFF"""
     from . import colors, transparency
@@ -166,6 +181,10 @@ def _refresh():
 @persistent
 def _on_update(_scene, depsgraph=None):
     n = len(bpy.data.materials)
+    objects = len(bpy.data.objects)
+    if objects != _seen["objects"] and not bpy.app.timers.is_registered(_check_car):
+        bpy.app.timers.register(_check_car, first_interval=RUN_DELAY)
+    _seen["objects"] = objects
     if depsgraph is not None and depsgraph.id_type_updated('MATERIAL') and not bpy.app.timers.is_registered(_refresh):
         bpy.app.timers.register(_refresh, first_interval=RUN_DELAY)
     if n > _seen["materials"] and not bpy.app.timers.is_registered(_run):
@@ -176,8 +195,11 @@ def _on_update(_scene, depsgraph=None):
 @persistent
 def _on_load(*_args):
     _seen["materials"] = len(bpy.data.materials)
+    _seen["objects"] = len(bpy.data.objects)
     missing.clear()
-    from . import colors
+    from . import carload, colors
+    for scene in bpy.data.scenes:
+        carload.adopt(scene)
     colors.guard_export()       # в файле уже могут быть окрашенные материалы
 
 
@@ -190,7 +212,7 @@ def register():
 def unregister():
     bpy.app.handlers.depsgraph_update_post.remove(_on_update)
     bpy.app.handlers.load_post.remove(_on_load)
-    for timer in (_run, _refresh):
+    for timer in (_run, _refresh, _check_car):
         if bpy.app.timers.is_registered(timer):
             bpy.app.timers.unregister(timer)
     _index_cache.clear()

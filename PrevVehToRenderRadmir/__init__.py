@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PrevVehToRenderRadmir",
     "author": "Stanislav B.",
-    "version": (1, 22),
+    "version": (1, 23),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > PrevVehToRenderRadmir",
     "description": "Превью машины по handling.cfg и vehicles.ide: флаги, колёса, открытие дверей, капота и багажника",
@@ -415,7 +415,7 @@ WHEEL_WIDTH_KEYS = ("NARROW2", "NARROW", "WIDE", "WIDE2")
 
 def _live(vs, context):
     """Сразу показать изменение на колёсах, если включено автоприменение"""
-    if vs.auto_wheels and get_flags(vs.handling_line) is not None:
+    if vs.auto_wheels and (vs.car_name or get_flags(vs.handling_line) is not None):
         apply_wheels(context)
 
 
@@ -682,7 +682,15 @@ def _build_group():
         "car_name": StringProperty(
             name="Model", description="Имя модели из vehicles.ide, например bmw5m. Если пусто, берётся из имени активного объекта"),
         "car_query": StringProperty(
-            name="ID or DFF", description="ID машины из vehicles.ide или имя её DFF, например 411 или infernus"),
+            name="ID or DFF", description="ID машины из vehicles.ide или имя её DFF, например 411 или infernus",
+            update=lambda self, ctx: setattr(self, "query_typed", True)),
+        "clear_cache": BoolProperty(
+            name="Clear cache", default=False,
+            description="Перед Import car убрать из сцены все машины, детали и диски, в том числе импортированные вручную, "
+                        "и неиспользуемые меши, материалы и текстуры. "
+                        "Камеры, свет, HDRI, Ground_Render и другие твои объекты остаются. Ctrl+Z возвращает удалённое"),
+        "query_typed": BoolProperty(
+            description="Поле ID or DFF name заполнили после прошлой загрузки", default=False, options={'HIDDEN'}),
         "handling_line": StringProperty(
             name="handling", description="Строка handling.cfg, можно править вручную или вставить из буфера", update=_on_line),
         "ide_line": StringProperty(
@@ -1119,57 +1127,47 @@ class VSIM_OT_vs_load(Operator):
         except OSError as e:
             self.report({'ERROR'}, "Не удалось прочитать файлы: %s" % e)
             return {'CANCELLED'}
-        name = vs.car_name.strip().lower()
-        if name and not self.detect:
-            candidates = [name]
-        else:
-            candidates = []
-            # сначала имя файла (коллекция kamaz1ik.dff), а не внутренние имена фреймов внутри DFF
-            for col in bpy.data.collections:
-                if col.all_objects:     # после удаления машины её пустая коллекция остаётся
-                    candidates.append(_base(col.name))
-            obj = context.active_object
-            while obj is not None:
-                candidates.append(_base(obj.name))
-                obj = obj.parent
-            for obj in context.scene.objects:
-                if obj.parent is None:
-                    candidates.append(_base(obj.name))
-            candidates = [re.sub(r"\.(dff|obj)$", "", c) for c in candidates + [vs.car_query.strip().lower(), name]]
-        ide = None
-        for cand in candidates:
-            if cand in _DB["ide"]:
-                name, ide = cand, _DB["ide"][cand]
-                break
-        if ide is None:
-            self.report({'ERROR'}, "Не нашёл модель в vehicles.ide (строк: %d). Впиши имя DFF в поле ID or DFF name" % n_i)
-            return {'CANCELLED'}
-        if name != vs.car_name:
-            vs.steer_angle = 0.0
+        from . import carload, carmgr, colors, game_textures, tint, transparency
+        carload.remove_leftovers(context.scene)
+        car = carload.current_car(context)
+        name, by_query = vs.car_name.strip().lower(), False
+        if self.detect or not name:
+            name, by_query = carload.detect_name(context, car)
+            if not name:
+                self.report({'ERROR'}, "Не нашёл машину в сцене. Импортируй DFF или впиши ID в поле ID or DFF name и нажми Import car")
+                return {'CANCELLED'}
+        same = name == vs.car_name and any(o.get(carload.MODEL) == name for o in (car.objects if car else context.scene.objects))
+        if not same:
+            carload.reset(context.scene)        # ничего от прошлой машины: ни строк, ни винила, ни дисков
+        vs.query_typed = False
         vs.car_name = name
-        parts = [p.strip() for p in ide.split(",")]
-        hline = _DB["handling"].get(parts[4].upper())
-        if hline is None:
-            self.report({'ERROR'}, "Handling %s не найден в handling.cfg (строк: %d)" % (parts[4], n_h))
-            return {'CANCELLED'}
-        _BUSY[0] = True
-        try:
-            vs.ide_line = ide
-            vs.handling_line = hline
-            sc = get_ide_scales(ide)
-            if sc:
-                vs.front_scale, vs.rear_scale = sc
-        finally:
-            _BUSY[0] = False
+        ide = _DB["ide"].get(name)
+        parts = [p.strip() for p in ide.split(",")] if ide else []
+        hline = _DB["handling"].get(parts[4].upper()) if parts else None
+        problem = ""
+        if ide is None:
+            problem = "Машины %s нет в vehicles.ide" % name
+        elif hline is None:
+            problem = "Handling %s не найден в handling.cfg" % parts[4]
+        if not problem or not same:             # у неизвестной машины строки могли вставить руками, их не стираем
+            _BUSY[0] = True
+            try:
+                vs.ide_line = ide or ""
+                vs.handling_line = hline or ""
+                sc = get_ide_scales(ide) if ide else None
+                if sc:
+                    vs.front_scale, vs.rear_scale = sc
+            finally:
+                _BUSY[0] = False
+        carload.mark(context.scene, car, name)
         sync_ui(vs)
-        vs.status = "%s: handling %s, ID %s" % (name, parts[4], parts[0])
+        vs.status = problem or "%s: handling %s, ID %s" % (name, parts[4], parts[0])
         n_col, n_lod, n_dam = clean_car_extras(context.scene)
         if n_col or n_lod or n_dam:
             self.report({'INFO'}, "Удалено: коллизия %d, лоды %d, повреждения %d" % (n_col, n_lod, n_dam))
         if vs.auto_wheels:
             level, msg = apply_wheels(context)
             self.report({level}, msg)
-        from . import carmgr, colors, game_textures, tint, transparency
         if game_textures.enabled():
             game_textures.fill()    # модель могли импортировать раньше, чем указали папку игры
         transparency.apply()
@@ -1179,6 +1177,13 @@ class VSIM_OT_vs_load(Operator):
         carmgr.convert_new(context.scene)
         if not any(o.name.startswith("VSIM_tune_") for o in context.scene.objects):
             context.scene.vsim_cm.wheel = 0     # машину с диском удалили руками
+        others = [c.name for c in carload.scene_cars(context.scene) if car is not None and c.root is not car.root]
+        if problem:
+            self.report({'WARNING'}, "%s. Колёса оставлены как в модели, остальное работает" % problem)
+        elif by_query:
+            self.report({'INFO'}, "Машина взята из поля ID or DFF name: %s" % name)
+        if others:
+            self.report({'WARNING'}, "В сцене есть ещё машина: %s. Удали её, иначе колёса и цвета меняются у обеих" % ", ".join(others))
         return {'FINISHED'}
 
 
@@ -1492,13 +1497,36 @@ def apply_wheels(context):
     return result
 
 
+def _model_wheel_sizes(vs, wheels):
+    """Размер дисков для машины без строки vehicles.ide: диаметр штатных колёс её модели"""
+    sizes = {}
+    for obj, front in wheels:
+        if obj.name.startswith("VSIM_tune_"):
+            continue
+        rest = obj["vsim_rest_scale"] if "vsim_rest_scale" in obj else obj.scale
+        bb = [Vector(c) for c in obj.bound_box]
+        dims = [(max(c[i] for c in bb) - min(c[i] for c in bb)) * abs(rest[i]) for i in (1, 2)]
+        sizes[front] = max(sizes.get(front, 0.0), *dims)
+    if not sizes or vs.ide_line:
+        return
+    busy, _BUSY[0] = _BUSY[0], True
+    try:
+        vs.front_scale = sizes.get(True) or sizes[False]
+        vs.rear_scale = sizes.get(False) or sizes[True]
+    finally:
+        _BUSY[0] = busy
+
+
 def _apply_wheels(context):
     """Масштабирует меши колёс по строкам handling и ide. Возвращает (уровень, сообщение)"""
     vs = context.scene.vsim
     spin_stop(context.scene)       # поза колёс возвращается к родной, потом пересчитывается
     flags = get_flags(vs.handling_line)
-    if flags is None:
-        return 'ERROR', "Сначала нажми Load car"
+    known = flags is not None
+    if not known:
+        if not vs.car_name:
+            return 'ERROR', "Сначала нажми Load car"
+        flags = (0, 0)          # машины нет в файлах игры: штатные колёса остаются как в модели
     mult_f, mult_r = _wheel_mults(flags[1])
     rest_pose = rest_offsets(context) if vs.ground_snap else None
     restore_root_pose(context.scene)
@@ -1507,6 +1535,8 @@ def _apply_wheels(context):
     wheels = wheel_meshes(context.scene)
     if not wheels:
         return 'WARNING', "Не нашёл меши внутри дамми колёс (wheel_lf_dummy, wheel_rf_dummy, wheel_lb_dummy, wheel_rb_dummy)"
+    if not known:
+        _model_wheel_sizes(vs, wheels)
     off_center = []
     front_names, rear_names = [], []
     for obj, front in wheels:
@@ -1536,6 +1566,8 @@ def _apply_wheels(context):
             # fWidth = wheelScaleFront / (0.7 * m_wheelScale) = 1 / 0.7, масштаб (fWidth * размер, размер, размер)
             sc[wi] = size / dd * mult * (1.0 / STD_WHEEL_SCALE)
             obj.scale = (sx * sc[0], sy * sc[1], sz * sc[2])
+        elif not known:
+            obj.scale = rest
         else:
             # по коду игры у штатного колеса ширина (X) = wheelScale переда / 0.7, диаметр от этого не зависит
             obj.scale = (sx * s * mult * (vs.front_scale / STD_WHEEL_SCALE), sy * s, sz * s)
@@ -2489,9 +2521,14 @@ _SPIN = {"spin": False, "steer": False, "last": 0.0, "t": 0.0, "scene": ""}
 H_STEER_LOCK = 20          # steeringLock в строке handling.cfg (градусы), токен 20 при name = 0
 
 
+STEER_UNKNOWN = 35.0       # предел угла для машины, которой нет в handling.cfg
+
+
 def steer_lock_deg(vs):
     val = get_tok(vs.handling_line, H_STEER_LOCK, float)
-    return val if val is not None else 0.0
+    if val is None:
+        return STEER_UNKNOWN if vs.car_name else 0.0
+    return val
 
 
 def steer_rad(vs):
@@ -2764,7 +2801,7 @@ class VSIM_PT_pose(Panel):
 
     @classmethod
     def poll(cls, context):
-        return bool(context.scene.vsim.ide_line)
+        return bool(context.scene.vsim.car_name)
 
     def draw(self, context):
         vs = context.scene.vsim
@@ -2778,7 +2815,7 @@ class VSIM_PT_pose(Panel):
         col = lay.column(align=True)
         col.prop(vs, "ground_snap", text="Put on ground", toggle=True, icon='TRIA_DOWN_BAR')
         sub = col.column(align=True)
-        sub.enabled = vs.ground_snap        # без постановки на землю колёса стоят в точках дамми
+        sub.enabled = vs.ground_snap and flags is not None      # без постановки на землю колёса стоят в точках дамми
         sub.prop(vs, "susp_bias", slider=True)
         sub.prop(vs, "susp_upper")
         sub.prop(vs, "susp_lower")

@@ -1024,6 +1024,7 @@ class VSIM_PT_cm_main(Panel):
         row.label(text="ID or DFF name")
         row.operator("vsim.vs_open_prefs", text="", icon='PREFERENCES')
         col = lay.column(align=True)
+        col.prop(vs, "clear_cache")
         col.prop(vs, "car_query", text="")
         row = col.row(align=True)
         row.operator("vsim.car_import", icon='IMPORT')
@@ -1031,16 +1032,20 @@ class VSIM_PT_cm_main(Panel):
         if not os.path.isdir(m.game_dir()):
             lay.label(text="Укажи папку игры", icon='ERROR')
         mid = model_id(vs)
-        if not mid:
+        if not vs.car_name:
             return
         box = lay.box()
         box.label(text=car_title(mid) or vs.car_name, icon='AUTO')
+        if not mid:
+            col = box.column(align=True)
+            col.label(text="Нет в vehicles.ide", icon='ERROR')
+            col.label(text="Колёса как в модели")
         wide, narrow = car_facts(mid)
         col = box.column(align=True)
         for label, value in wide:
             col.label(text="%s: %s" % (label, value))
         grid = col.grid_flow(row_major=True, columns=2, even_columns=True, align=True)
-        for label, value in [("ID", str(mid)), ("DFF", vs.car_name)] + narrow:
+        for label, value in [("ID", str(mid) if mid else "нет"), ("DFF", vs.car_name)] + narrow:
             grid.label(text="%s: %s" % (label, value))
         lost = game_textures.missing
         if lost:
@@ -1083,7 +1088,7 @@ class _CarPanel:
 
     @classmethod
     def poll(cls, context):
-        return bool(model_id(context.scene.vsim))
+        return bool(context.scene.vsim.car_name)
 
 
 class VSIM_PT_cm_files(_CarPanel, Panel):
@@ -1129,6 +1134,10 @@ class VSIM_PT_livery_own(_CarPanel, Panel):
     bl_label = "Livery Individual"
     bl_idname = "VSIM_PT_livery_own"
     bl_order = 1
+
+    @classmethod
+    def poll(cls, context):
+        return bool(model_id(context.scene.vsim))
 
     def draw(self, context):
         lay = self.layout
