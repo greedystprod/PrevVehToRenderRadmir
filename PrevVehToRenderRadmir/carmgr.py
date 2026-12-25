@@ -316,14 +316,17 @@ def part_remove(scene, ptype):
 
 
 def component(comp_id):
-    """Название, тип и цена детали: из tuning.json, а без него по имени DFF в veh_mods.ide. None, если такой нет"""
+    """Деталь из veh_mods.ide: n название, t тип, p цена, dff имя файла. Название и цена из tuning.json, если он есть.
+    None, если такой детали нет или её тип по имени DFF неизвестен"""
     d = data()
-    comp = d["comps"].get(str(comp_id))
-    if comp is None and str(comp_id) in d["mods"]:
-        name = d["mods"][str(comp_id)][0]
-        ptype = carmgr_data.PREFIX_TYPES.get(name.split("_")[0])
-        comp = {"n": name, "t": ptype} if ptype else None
-    return comp
+    mod = d["mods"].get(str(comp_id))
+    ptype = carmgr_data.part_type(mod[0]) if mod else None
+    if ptype is None:
+        return None
+    named = d["comps"].get(str(comp_id), {})
+    if named.get("t") != ptype:     # под этим ID в базе записана деталь другого типа, её название сюда не подходит
+        named = {}
+    return {"n": named.get("n") or mod[0], "t": ptype, "p": named.get("p"), "dff": mod[0]}
 
 
 def _part_frame(root, dff_name):
@@ -436,26 +439,48 @@ def _name_key(name):
     return [int(x) if x.isdecimal() else x for x in re.split(r"([0-9]+)", name.lower())]
 
 
-def car_parts(mid, dff_name=""):
-    """{тип: [(comp_id, имя, цена)]} деталей, подходящих машине: CARMODS.DAT, общие диски и связи из tuning.json"""
+def _order(comp):
+    """Порядок деталей: _t1, _t2, _t10 по имени DFF. У дисков в имени DFF другой номер, поэтому они идут по названию"""
+    return _name_key(comp["n"] if comp["t"] == "WHEELS" else comp["dff"])
+
+
+def car_parts(dff_name):
+    """{тип: [(comp_id, имя, цена)]} деталей машины: строка CARMODS.DAT и все диски"""
     d = data()
-    ids = set(d["compat"].get(str(mid), [])) | set(d["generic"])
-    by_dff = d.get("_by_dff")
-    if by_dff is None:
-        by_dff = d["_by_dff"] = {}
-        for cid, mod in d["mods"].items():
-            by_dff.setdefault(mod[0].lower(), []).append(int(cid))
-    for stem in d["carmods"].get((dff_name or "").lower(), []):
-        ids.update(by_dff.get(stem.lower(), []))
+    ids = set(d["generic"])
+    for stem in d["carmods"].get(dff_name.lower(), ()):
+        ids.update(_by_dff().get(stem.lower(), ()))
     out = {}
     for cid in ids:
         c = component(cid)
-        if c is None:
-            continue
-        out.setdefault(c["t"], []).append((cid, c["n"], c.get("p")))
-    for v in out.values():
-        v.sort(key=lambda r: (_name_key(r[1]), r[0]))
-    return out
+        if c is not None:
+            out.setdefault(c["t"], []).append((_order(c), cid, c["n"], c["p"]))
+    return {t: [r[1:] for r in sorted(rows, key=lambda r: r[:2])] for t, rows in out.items()}
+
+
+def _by_dff():
+    """{имя DFF детали: [ID]} по veh_mods.ide"""
+    d = data()
+    index = d.get("_by_dff")
+    if index is None:
+        index = d["_by_dff"] = {}
+        for cid, mod in d["mods"].items():
+            index.setdefault(mod[0].lower(), []).append(int(cid))
+    return index
+
+
+def parts_problems(dff_name):
+    """Почему тюнинга машины нет или он неполный: [(заголовок, [имена DFF])]. Строки короткие, панель узкая"""
+    d = data()
+    lost = [name for name, key in (("veh_mods.ide", "mods"), ("CARMODS.DAT", "carmods")) if not d[key]]
+    if lost:
+        return [("Нет файла игры:", lost)]
+    stems = d["carmods"].get(dff_name.lower())
+    if stems is None:
+        return [("Нет в CARMODS.DAT:", [dff_name])]
+    out = [("Нет в veh_mods.ide:", [x for x in stems if x.lower() not in _by_dff()]),
+           ("Неизвестный тип:", [x for x in stems if carmgr_data.part_type(x) is None])]
+    return [(title, names) for title, names in out if names]
 
 
 def car_vinyls(mid):
@@ -760,7 +785,7 @@ class VSIM_CarMgrProps(PropertyGroup):
     search: StringProperty(name="Search", description="Фильтр списков винилов и деталей по названию или ID", default="")
     sort: EnumProperty(name="Sort", default='NAME', items=[
         ('ID', "ID", "Детали по порядку ID"),
-        ('NAME', "Name", "Детали по названию из базы, без базы по имени DFF. Номер 2 стоит раньше 10")])
+        ('NAME', "Name", "Детали по номеру в имени DFF: _t1, _t2, _t10. Диски по названию")])
     vinyl: IntProperty(default=0)
     wheel: IntProperty(default=0)
 
@@ -972,7 +997,7 @@ class VSIM_PT_cm_files(Panel):
         own, common = car_vinyls(mid)
         for pid, pname, _p in own:
             rows.append(("Винил " + pname, pj_file(pid, mid)[0]))
-        n_parts = sum(len(v) for t, v in car_parts(mid, vs.car_name).items() if t != "WHEELS")
+        n_parts = sum(len(v) for t, v in car_parts(vs.car_name).items() if t != "WHEELS")
         col = lay.column(align=True)
         for label, path in rows:
             r = col.row()
@@ -1031,15 +1056,19 @@ class VSIM_PT_cm_parts(Panel):
 
     @classmethod
     def poll(cls, context):
-        return has_parts()
+        return bool(model_id(context.scene.vsim))
 
     def draw(self, context):
         lay = self.layout
         cm = context.scene.vsim_cm
-        mid = model_id(context.scene.vsim)
-        if not mid:
-            return
-        parts = car_parts(mid, context.scene.vsim.car_name)
+        problems = parts_problems(context.scene.vsim.car_name)
+        if problems:
+            col = lay.box().column(align=True)
+            for title, names in problems:
+                col.label(text=title, icon='ERROR')
+                for name in names:
+                    col.label(text=name)
+        parts = car_parts(context.scene.vsim.car_name)
         inst = _installed(context.scene)
         row = lay.row(align=True)
         row.label(text="Sort by")

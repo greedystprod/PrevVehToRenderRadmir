@@ -5,7 +5,7 @@ import re
 import time
 
 TABLES = ("vehicle_info", "paintjobs", "paintjobs_vehicle")     # дампы, которые нужны в папке
-TUNING_FILE = "tuning.json"     # необязательный файл в той же папке: названия, цены и связи деталей с сервера
+TUNING_FILE = "tuning.json"     # необязательный файл в той же папке: только названия и цены деталей
 FOLDER = "BlenderHassleAddons"
 CHECK_EVERY = 2.0               # секунд между проверками, не изменились ли файлы
 MAX_DUMP = 50 * 1024 * 1024     # файл больше не читаем: это не дамп одной таблицы
@@ -138,15 +138,16 @@ def _read_ide(path):
 
 
 def _read_carmods(path):
-    """{имя DFF машины: [имена DFF деталей]} из раздела mods"""
+    """{имя DFF машины: [имена DFF деталей]} из раздела mods. Имена делятся запятой или пробелом, как в игре"""
     out, inside = {}, False
-    for line, w in _lines(path):
+    for line, _w in _lines(path):
         if line.lower() == "mods":
             inside = True
         elif line.lower() == "end":
             inside = False
         elif inside:
-            out[w[0].lower()] = [x for x in w[1:] if x]
+            car, *parts = [x for x in re.split(r"[\s,]+", line) if x] or [""]
+            out[car.lower()] = parts
     return out
 
 
@@ -171,11 +172,16 @@ def _stat(path):
 
 
 def _load_tuning(path):
+    """{ID детали: {n: название, p: цена, t: тип}}"""
     try:
-        raw = json.loads(_read_text(path))
-        return raw["comps"], raw["generic"], raw["compat"]
+        return json.loads(_read_text(path))["comps"]
     except (OSError, ValueError, KeyError, TypeError):
-        return {}, [], {}
+        return {}
+
+
+def part_type(dff):
+    """Тип детали по началу имени её DFF или None"""
+    return PREFIX_TYPES.get(dff.lower().split("_")[0])
 
 
 def load(folder, root, find):
@@ -194,17 +200,17 @@ def load(folder, root, find):
 
     tables, sources = _load_dumps(files)
     cars, pjs, links = _from_tables(tables)
-    comps, generic, compat = _load_tuning(tuning)
+    comps = _load_tuning(tuning)
     mods = {i: (dff, txd) for i, dff, txd in _read_ide(game["veh_mods.ide"])}
     carmods = _read_carmods(game["CARMODS.DAT"])
-    # диски подходят всем машинам, если в tuning.json не сказано другое
-    generic = set(generic) | {int(i) for i, m in mods.items() if i not in comps and m[0].lower().startswith("wheel")}
-    compat = {mid: set(ids) for mid, ids in compat.items()}
+    # диски подходят всем машинам, остальные детали только тем, у кого они прописаны в CARMODS.DAT
+    generic = {int(i) for i, m in mods.items() if part_type(m[0]) == "WHEELS"}
+    compat = {}
     by_dff = {m[0].lower(): int(i) for i, m in mods.items()}
     for mid, dff, _txd in _read_ide(game["vehicles.ide"]):
         ids = {by_dff[x.lower()] for x in carmods.get(dff.lower(), ()) if x.lower() in by_dff}
         if ids:
-            compat.setdefault(mid, set()).update(ids)
+            compat[mid] = ids
     _DATA.clear()
     _DATA.update(cars=cars, pjs=pjs, links=links, comps=comps, generic=generic, compat=compat, mods=mods, carmods=carmods,
                  sources=sources)
