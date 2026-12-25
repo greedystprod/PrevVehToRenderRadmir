@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PrevVehToRenderRadmir",
     "author": "Stanislav B.",
-    "version": (1, 19),
+    "version": (1, 20),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > PrevVehToRenderRadmir",
     "description": "Превью машины по handling.cfg и vehicles.ide: флаги, колёса, открытие дверей, капота и багажника",
@@ -1708,20 +1708,35 @@ class VSIM_OT_vs_wheels_reset(Operator):
 
 # ---------------------------------------------------------------- открытие дверей, капота, багажника
 
-DOOR_NAMES = ("door_lf_dummy", "door_rf_dummy", "door_lr_dummy", "door_rr_dummy")
+DOOR_RE = re.compile(r"door_[lr][a-z0-9_]*_dummy$")      # door_lf_dummy, door_rr_dummy и дополнительные пары: door_lm_dummy и подобные
+
+
+def door_names(scene):
+    """Имена дамми всех дверей машины, сколько бы пар ни было. Дверь внутри другой двери открывается вместе с ней"""
+    out = []
+    for obj in scene.objects:
+        name = _base(obj.name)
+        if name in out or not DOOR_RE.match(name):
+            continue
+        up = obj.parent
+        while up is not None and not DOOR_RE.match(_base(up.name)):
+            up = up.parent
+        if up is None:
+            out.append(name)
+    return out
 
 
 GROUPS = (("doors", "Doors"), ("bonnet", "Bonnet"), ("boot", "Boot"))
 
 
-def part_specs(mf):
+def part_specs(scene, mf):
     """Список (имя фрейма, угол в радианах, ось, вид, группа) по флагам модели.
     Капот и багажник крутятся по таблице из реверса: знак угла берётся из флага, а не из геометрии.
     Двери: сторона открытия выбирается по положению дамми"""
     specs = []
     door_angle = math.radians(90 if mf & 2 else 72)
     if not mf & (1 << 8):
-        for n in DOOR_NAMES:
+        for n in door_names(scene):
             ang = math.radians(90) if (mf & 1 and n.startswith(("door_lr", "door_rr"))) else door_angle
             specs.append((n, ang, 'Z', 'door', 'doors'))
     bonnet = -54.0 if mf & (1 << 4) else 54.0
@@ -1843,7 +1858,7 @@ def apply_open(scene, vs):
             vs.pose_active = False
         return
     car_c = _car_center(scene)
-    specs = part_specs(mf)
+    specs = part_specs(scene, mf)
     if not vs.pose_active:
         for name, ang, axis, kind, group in specs:
             obj = _find(scene, name)
