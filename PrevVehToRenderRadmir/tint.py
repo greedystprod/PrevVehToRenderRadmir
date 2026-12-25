@@ -138,6 +138,14 @@ def reset(scene):
     sync(scene)
 
 
+def reset_toner(scene, prop):
+    """Одно стекло: альфа и ползунок как в DFF"""
+    cm = scene.vsim_cm
+    cm.toners_on = ",".join(sorted(_touched(cm) - {prop}))
+    apply(scene)
+    sync(scene)
+
+
 def on_glass(_self, context):
     if not _busy[0]:
         apply(context.scene)

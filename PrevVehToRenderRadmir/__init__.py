@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PrevVehToRenderRadmir",
     "author": "Stanislav B.",
-    "version": (1, 18),
+    "version": (1, 19),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > PrevVehToRenderRadmir",
     "description": "Превью машины по handling.cfg и vehicles.ide: флаги, колёса, открытие дверей, капота и багажника",
@@ -2632,6 +2632,44 @@ class VSIM_PT_handling(Panel):
             self.layout.label(text=vs.status)
 
 
+def _stock(group, prop):
+    """Стоковое значение ползунка: у стёкол альфа из DFF, у остальных значение по умолчанию"""
+    from . import tint
+    if prop.startswith("toner_"):
+        return tint.originals().get(prop, 1.0)
+    rna = group.bl_rna.properties[prop]
+    return tuple(rna.default_array) if rna.is_array else rna.default
+
+
+def draw_stock(row, group, prop, slider=True):
+    """Ползунок и рядом кнопка возврата к стоку. Кнопка активна, когда значение отличается"""
+    row.prop(group, prop, slider=slider)
+    now, stock = getattr(group, prop), _stock(group, prop)
+    pairs = zip(now, stock) if isinstance(stock, tuple) else ((now, stock),)
+    sub = row.row(align=True)
+    sub.enabled = any(abs(a - b) > 1e-4 for a, b in pairs)
+    sub.operator("vsim.stock", text="", icon='LOOP_BACK').prop = prop
+
+
+class VSIM_OT_stock(Operator):
+    bl_idname = "vsim.stock"
+    bl_label = "Вернуть сток"
+    bl_description = "Вернуть этому параметру стоковое значение"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    prop: StringProperty()
+
+    def execute(self, context):
+        from . import tint
+        scene = context.scene
+        if self.prop.startswith("toner_"):
+            tint.reset_toner(scene, self.prop)
+            return {'FINISHED'}
+        group = scene.vsim if self.prop in scene.vsim.bl_rna.properties else scene.vsim_cm
+        setattr(group, self.prop, _stock(group, self.prop))
+        return {'FINISHED'}
+
+
 class VSIM_PT_pose(Panel):
     """То же, что в Handling, но только нужное для рендера и без флагов"""
     bl_label = "Doors, lights, suspension"
@@ -2670,14 +2708,14 @@ class VSIM_PT_pose(Panel):
             row = col.row(align=True)
             for prop in pair:
                 row.prop(vs, prop, toggle=True)
-        col.prop(vs, "hl_strength", slider=True)
+        draw_stock(col.row(align=True), vs, "hl_strength")
 
         col = lay.column(align=True)
         col.label(text="Turn signals")
         row = col.row(align=True)
         for prop in ("turn_left", "turn_right", "turn_blink"):
             row.prop(vs, prop, toggle=True)
-        col.prop(vs, "turn_strength", slider=True)
+        draw_stock(col.row(align=True), vs, "turn_strength")
 
 
 def draw_open(col, vs, group, title, mf):
@@ -2694,12 +2732,12 @@ def draw_spin(col, vs):
         row = col.row(align=True)
         op = row.operator("vsim.vs_spin", text=title, icon='PAUSE' if on else 'PLAY')
         op.kind = kind
-        row.prop(vs, prop)
+        draw_stock(row, vs, prop, slider=False)
     lock = min(math.ceil(steer_lock_deg(vs)), STEER_MAX)
     if lock > 0:
         row = col.row(align=True)
         row.enabled = not vs.wheel_steer
-        row.prop(vs, "steer_%d" % lock, slider=True)
+        draw_stock(row, vs, "steer_%d" % lock)
 
 
 # флаги модели, которые относятся к открытию двери, капота, багажника
@@ -3142,7 +3180,7 @@ class VSIM_PT_vs_look(Panel):
         vs = context.scene.vsim
         col = self.layout.column(align=True)
         col.prop(vs, "look_mode", text="")
-        col.prop(vs, "look_strength")
+        draw_stock(col.row(align=True), vs, "look_strength")
         row = col.row(align=True)
         row.operator("vsim.vs_look_apply", text="Apply", icon='MATERIAL')
         row.operator("vsim.vs_look_clear", text="Remove", icon='X')
@@ -3167,6 +3205,7 @@ classes = (
     VSIM_OT_vs_play,
     VSIM_OT_vs_pose_reset,
     VSIM_OT_susp_reset,
+    VSIM_OT_stock,
     VSIM_OT_vs_spin,
     VSIM_OT_vs_look_apply,
     VSIM_OT_vs_look_clear,

@@ -1050,18 +1050,18 @@ class VSIM_PT_cm_main(Panel):
                 col.label(text=name)
             if len(lost) > 10:
                 col.label(text="Весь список в консоли")
-        row = lay.row(align=True)
-        row.prop(cm, "primary")
-        row.prop(cm, "secondary")
+        col = lay.column(align=True)
+        m.draw_stock(col.row(align=True), cm, "primary")
+        m.draw_stock(col.row(align=True), cm, "secondary")
         lay.prop(cm, "convert_on", toggle=True, icon='MATERIAL')
         lay.prop(cm, "world_on", toggle=True, icon='WORLD')
         col = lay.column(align=True)
-        col.prop(cm, "glass_tint", slider=True)
+        m.draw_stock(col.row(align=True), cm, "glass_tint")
         found = tint.originals()
         for prop, _title, _texture, _what in tint.TONERS:
             sub = col.row(align=True)
             sub.enabled = prop in found
-            sub.prop(cm, prop, slider=True)
+            m.draw_stock(sub, cm, prop)
         col.operator("vsim.tint_reset", icon='LOOP_BACK')
         col = lay.column(align=True)
         for text, op, ptype, on in (("Снять винил", "vsim.cm_vinyl_clear", None, cm.vinyl_key),
