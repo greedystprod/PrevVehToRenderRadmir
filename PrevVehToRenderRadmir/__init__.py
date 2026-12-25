@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PrevVehToRenderRadmir",
     "author": "Stanislav B.",
-    "version": (1, 21),
+    "version": (1, 22),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > PrevVehToRenderRadmir",
     "description": "Превью машины по handling.cfg и vehicles.ide: флаги, колёса, открытие дверей, капота и багажника",
@@ -53,7 +53,7 @@ MODEL_FLAGS = [
     (26, "IS_PLANE", "Самолёт"),
     (27, "IS_BOAT", "Лодка"),
     (28, "BOUNCE_PANELS", "Панели подпрыгивают"),
-    (29, "DOUBLE_RWHEELS", "Сдвоенные задние колёса, второе сдвинуто на 0.2875"),
+    (29, "DOUBLE_RWHEELS", "Сдвоенные задние колёса: внутрь от каждого заднего ставится второе. Не действует на тюнинг-диски и на машины со своими колёсами в модели"),
     (30, "FORCE_GROUND_CLEARANCE", "Корпус не цепляет землю"),
     (31, "IS_HATCHBACK", "Хэтчбек"),
 ]
@@ -93,7 +93,7 @@ WHEEL_MULT = {8: 0.65, 9: 0.80, 10: 1.10, 11: 1.25}   # у задних те ж�
 
 STD_WHEEL_SCALE = 0.7
 STD_WHEEL_WIDTH = 0.25
-DOUBLE_WHEEL_SHIFT = 0.2875
+DOUBLE_WHEEL_SHIFT = 0.2875     # сдвиг второго заднего колеса внутрь, умножается на масштаб колеса по ширине
 
 H_MODEL_FLAGS = 31      # индекс токена modelFlags в строке handling
 H_HANDLING_FLAGS = 32   # индекс токена handlingFlags
@@ -974,7 +974,7 @@ def ensure_wheel_clones(scene):
         return 0, ""
     created = 0
     for dummy in [o for o in scene.objects if _base(o.name) in WHEEL_DUMMIES]:
-        if any(m.type == 'MESH' for m in dummy.children_recursive):
+        if any(m.type == 'MESH' and TWIN not in m for m in dummy.children_recursive):
             continue
         right = _is_right(dummy)
         flip = math.pi if (right != src_right) else 0.0
@@ -1023,15 +1023,51 @@ def remove_wheel_clones(scene):
     return n
 
 
-def wheel_meshes(scene):
-    """Меши, лежащие внутри дамми колёс: список (меш, это переднее колесо)"""
+TWIN = "vsim_twin"      # второе заднее колесо по флагу DOUBLE_RWHEELS
+
+
+def sync_twins(scene, on):
+    """DOUBLE_RWHEELS, как в CVehicleModelInfo::PreprocessHierarchy: у копий колеса на задних и средних дамми игры
+    появляется вторая, сдвинутая внутрь на 0.2875 * масштаб по ширине. Колёса, которые лежат в модели сами,
+    тюнинг-диски и доп. оси vehaxles игра и плагин не сдваивают"""
+    old = {o.name: o for o in scene.objects if TWIN in o}
+    if on:
+        for obj, front in wheel_meshes(scene):
+            dummy = _dummy_of(obj)
+            if front or "vsim_clone" not in obj or obj.name.startswith("VSIM_tune_") or is_extra_axle(_base(dummy.name)):
+                continue
+            name = "VSIM_twin_" + obj.name[len("VSIM_"):]
+            twin = old.pop(name, None)
+            if twin is None:
+                twin = bpy.data.objects.new(name, obj.data)
+                for col in (obj.users_collection or [scene.collection]):
+                    col.objects.link(twin)
+                twin.parent = obj.parent
+                twin["vsim_clone"] = True
+                twin[TWIN] = True
+            for slot_src, slot_dst in zip(obj.material_slots, twin.material_slots):
+                slot_dst.link = slot_src.link
+                if slot_src.link == 'OBJECT':
+                    slot_dst.material = slot_src.material
+            twin.matrix_parent_inverse = obj.matrix_parent_inverse.copy()
+            twin.rotation_mode = obj.rotation_mode
+            axle = obj.matrix_basis.to_quaternion() @ Vector((1.0, 0.0, 0.0))     # сдвиг вдоль оси, вместе с развалом
+            if (axle.x > 0.0) == _is_right(dummy):
+                axle.negate()
+            twin.matrix_basis = Matrix.Translation(axle * (DOUBLE_WHEEL_SHIFT * abs(obj.scale.x))) @ obj.matrix_basis
+    for obj in old.values():
+        bpy.data.objects.remove(obj, do_unlink=True)
+
+
+def wheel_meshes(scene, twins=False):
+    """Меши, лежащие внутри дамми колёс: список (меш, это переднее колесо). Вторые задние колёса только с twins"""
     out, seen = [], set()
     for obj in scene.objects:
         front = WHEEL_DUMMIES.get(_base(obj.name))
         if front is None:
             continue
         for m in _mesh_descendants(obj):
-            if m.name not in seen and "vsim_stock_hidden" not in m:
+            if m.name not in seen and "vsim_stock_hidden" not in m and (twins or TWIN not in m):
                 seen.add(m.name)
                 out.append((m, front))
     return out
@@ -1517,6 +1553,7 @@ def _apply_wheels(context):
     camber_text = apply_camber(context, wheels, rest_pose or rest_offsets(context))
     if camber_text:
         msg += ". " + camber_text
+    sync_twins(context.scene, bool(flags[0] & (1 << 29)))
     if vs.ground_snap:
         if rest_pose:
             msg += ". " + rest_pose[2]
@@ -2498,7 +2535,7 @@ def _spin_restore(obj):
 
 
 def _spin_reset(scene):
-    for obj, _front in wheel_meshes(scene):
+    for obj, _front in wheel_meshes(scene, twins=True):
         _spin_restore(obj)
     for key in [k for k in _SPIN if k.startswith(("vsim_spin_", "rest_", "ang_"))]:
         del _SPIN[key]
@@ -2538,7 +2575,7 @@ def _spin_tick():
 def _pose_wheels(scene, steer, dt, v):
     """Ставит колёса: качение за dt секунд при скорости v м/с и поворот руля steer в радианах"""
     vs = scene.vsim
-    for obj, front in wheel_meshes(scene):
+    for obj, front in wheel_meshes(scene, twins=True):
         dummy = _dummy_of(obj)
         if dummy is None:
             continue
