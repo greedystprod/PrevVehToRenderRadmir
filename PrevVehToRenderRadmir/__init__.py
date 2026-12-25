@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PrevVehToRenderRadmir",
     "author": "Stanislav B.",
-    "version": (1, 13),
+    "version": (1, 14),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > PrevVehToRenderRadmir",
     "description": "Превью машины по handling.cfg и vehicles.ide: флаги, колёса, открытие дверей, капота и багажника",
@@ -1010,8 +1010,11 @@ def clean_car_extras(scene):
 class VSIM_OT_vs_load(Operator):
     bl_idname = "vsim.vs_load"
     bl_label = "Load car"
-    bl_description = "Прочитать handling.cfg и vehicles.ide и найти строки выбранной модели"
+    bl_description = "Подготовить машину, импортированную вручную: колёса, текстуры, фары. Машина узнаётся по имени DFF"
     bl_options = {'REGISTER', 'UNDO'}
+
+    detect: BoolProperty(default=False, options={'SKIP_SAVE', 'HIDDEN'},
+                         description="Искать машину в сцене, а не брать прошлую")
 
     def execute(self, context):
         vs = context.scene.vsim
@@ -1026,13 +1029,14 @@ class VSIM_OT_vs_load(Operator):
             self.report({'ERROR'}, "Не удалось прочитать файлы: %s" % e)
             return {'CANCELLED'}
         name = vs.car_name.strip().lower()
-        if name:
+        if name and not self.detect:
             candidates = [name]
         else:
             candidates = []
             # сначала имя файла (коллекция kamaz1ik.dff), а не внутренние имена фреймов внутри DFF
             for col in bpy.data.collections:
-                candidates.append(_base(col.name))
+                if col.all_objects:     # после удаления машины её пустая коллекция остаётся
+                    candidates.append(_base(col.name))
             obj = context.active_object
             while obj is not None:
                 candidates.append(_base(obj.name))
@@ -1040,14 +1044,14 @@ class VSIM_OT_vs_load(Operator):
             for obj in context.scene.objects:
                 if obj.parent is None:
                     candidates.append(_base(obj.name))
-            candidates = [re.sub(r"\.(dff|obj)$", "", c) for c in candidates]
+            candidates = [re.sub(r"\.(dff|obj)$", "", c) for c in candidates + [vs.car_query.strip().lower(), name]]
         ide = None
         for cand in candidates:
             if cand in _DB["ide"]:
                 name, ide = cand, _DB["ide"][cand]
                 break
         if ide is None:
-            self.report({'ERROR'}, "Не нашёл модель в vehicles.ide (строк: %d). Впиши имя модели в поле Model, например bmw5m" % n_i)
+            self.report({'ERROR'}, "Не нашёл модель в vehicles.ide (строк: %d). Впиши имя DFF в поле ID or DFF name" % n_i)
             return {'CANCELLED'}
         vs.car_name = name
         parts = [p.strip() for p in ide.split(",")]
@@ -2417,6 +2421,8 @@ class VSIM_OT_vs_spin(Operator):
 
 # ---------------------------------------------------------------- панели
 
+TAB = "Car Manager"         # одна вкладка на весь аддон
+
 class VSIM_Prefs(AddonPreferences):
     bl_idname = __name__
 
@@ -2484,34 +2490,76 @@ class VSIM_OT_vs_open_prefs(Operator):
         return {'FINISHED'}
 
 
-class VSIM_PT_vs_main(Panel):
-    bl_label = "PrevVehToRenderRadmir"
-    bl_idname = "VSIM_PT_vs_main"
+class VSIM_PT_handling(Panel):
+    """Всё, что меняет handling.cfg и vehicles.ide. Для рендера не нужно, поэтому свёрнуто и стоит последним"""
+    bl_label = "Handling"
+    bl_idname = "VSIM_PT_handling"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = 'PrevVehToRenderRadmir'
-    bl_order = 1        # сверху панель Import car из carload
+    bl_category = TAB
+    bl_order = 6
+    bl_options = {'DEFAULT_CLOSED'}
 
     def draw(self, context):
         vs = context.scene.vsim
-        col = self.layout.column(align=True)
-        row = col.row(align=True)
-        row.label(text="Game: " + (game_dir() or "не указана"), icon='FILE_FOLDER')
-        row.operator("vsim.vs_open_prefs", text="", icon='PREFERENCES')
-        col.prop(vs, "car_name", text="Model")
-        col.operator("vsim.vs_load", icon='FILE_REFRESH')
-        col.prop(vs, "auto_wheels")
+        self.layout.prop(vs, "auto_wheels")
         if vs.status:
             self.layout.label(text=vs.status)
-        from . import game_textures
-        lost = game_textures.missing
-        if lost:
-            col = self.layout.box().column(align=True)
-            col.label(text="Нет текстур в файлах игры: %d" % len(lost), icon='ERROR')
-            for name in lost[:10]:
-                col.label(text=name)
-            if len(lost) > 10:
-                col.label(text="Весь список в консоли")
+
+
+class VSIM_PT_pose(Panel):
+    bl_label = "Doors, wheels, lights"
+    bl_idname = "VSIM_PT_pose"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = TAB
+    bl_order = 1
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene.vsim.ide_line)
+
+    def draw(self, context):
+        vs = context.scene.vsim
+        lay = self.layout
+        flags = get_flags(vs.handling_line)
+        col = lay.column(align=True)
+        for group, title in GROUPS:
+            draw_open(col, vs, group, title, flags[0] if flags else 0)
+        col.operator("vsim.vs_pose_reset", text="Close all", icon='LOOP_BACK')
+        col = lay.column(align=True)
+        draw_spin(col, vs)
+        col.prop(vs, "ground_snap")
+        col = lay.column(align=True)
+        row = col.row(align=True)
+        row.prop(vs, "turn_left", toggle=True)
+        row.prop(vs, "turn_right", toggle=True)
+        row.prop(vs, "turn_blink", toggle=True)
+        row = col.row(align=True)
+        row.prop(vs, "hl_fl", toggle=True)
+        row.prop(vs, "hl_fr", toggle=True)
+        row = col.row(align=True)
+        row.prop(vs, "hl_rl", toggle=True)
+        row.prop(vs, "hl_rr", toggle=True)
+        col.prop(vs, "headlights", text="Headlights (all)", toggle=True, icon='LIGHT_SUN')
+        col.prop(vs, "hl_strength", slider=True)
+
+
+def draw_open(col, vs, group, title, mf):
+    """Ползунок открытия двери, капота или багажника и его плеер"""
+    row = col.row(align=True)
+    row.prop(vs, "open_" + group, text="%s %s" % (title, angle_short(mf, group)), slider=True)
+    op = row.operator("vsim.vs_play", text="", icon='PAUSE' if vs.playing_group == group else 'PLAY')
+    op.group = group
+
+
+def draw_spin(col, vs):
+    """Вращение и поворот колёс"""
+    for kind, title, on, prop in (("spin", "Spin", vs.wheel_spin, "spin_kmh"), ("steer", "Steer", vs.wheel_steer, "steer_time")):
+        row = col.row(align=True)
+        op = row.operator("vsim.vs_spin", text=title, icon='PAUSE' if on else 'PLAY')
+        op.kind = kind
+        row.prop(vs, prop)
 
 
 # флаги модели, которые относятся к открытию двери, капота, багажника
@@ -2531,8 +2579,8 @@ class VSIM_PT_vs_mflags(Panel):
     bl_idname = "VSIM_PT_vs_mflags"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = 'PrevVehToRenderRadmir'
-    bl_parent_id = "VSIM_PT_vs_main"
+    bl_category = TAB
+    bl_parent_id = "VSIM_PT_handling"
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw(self, context):
@@ -2549,8 +2597,8 @@ class VSIM_PT_vs_hflags(Panel):
     bl_idname = "VSIM_PT_vs_hflags"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = 'PrevVehToRenderRadmir'
-    bl_parent_id = "VSIM_PT_vs_main"
+    bl_category = TAB
+    bl_parent_id = "VSIM_PT_handling"
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw(self, context):
@@ -2567,13 +2615,8 @@ class VSIM_PT_vs_flags(Panel):
     bl_idname = "VSIM_PT_vs_flags"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = 'PrevVehToRenderRadmir'
-    bl_parent_id = "VSIM_PT_vs_main"
-
-    def _play(self, row, vs, group):
-        playing = vs.playing_group == group
-        op = row.operator("vsim.vs_play", text="", icon='PAUSE' if playing else 'PLAY')
-        op.group = group
+    bl_category = TAB
+    bl_parent_id = "VSIM_PT_handling"
 
     def draw(self, context):
         vs = context.scene.vsim
@@ -2588,9 +2631,7 @@ class VSIM_PT_vs_flags(Panel):
         shown = set()
         for group, title in GROUPS:
             col = box.column(align=True)
-            row = col.row(align=True)
-            row.prop(vs, "open_" + group, text="%s %s" % (title, angle_short(mf, group)), slider=True)
-            self._play(row, vs, group)
+            draw_open(col, vs, group, title, mf)
             for bit in GROUP_BITS[group]:
                 col.prop(vs, "mf_%d" % bit)
                 shown.add(bit)
@@ -2621,14 +2662,7 @@ class VSIM_PT_vs_flags(Panel):
         if not vs.auto_wheels:
             row.operator("vsim.vs_wheels_apply", text="Apply", icon='MESH_CIRCLE')
         row.operator("vsim.vs_wheels_reset", text="Reset wheels", icon='LOOP_BACK')
-        row = box.row(align=True)
-        op = row.operator("vsim.vs_spin", text="Spin", icon='PAUSE' if vs.wheel_spin else 'PLAY')
-        op.kind = "spin"
-        row.prop(vs, "spin_kmh")
-        row = box.row(align=True)
-        op = row.operator("vsim.vs_spin", text="Steer", icon='PAUSE' if vs.wheel_steer else 'PLAY')
-        op.kind = "steer"
-        row.prop(vs, "steer_time")
+        draw_spin(box.column(align=True), vs)
 
         # ---- тюнинг-диск: путь к DFF и две кнопки
         box = lay.box()
@@ -2651,22 +2685,6 @@ class VSIM_PT_vs_flags(Panel):
             ok = ia.lower() == expected_ide_anims(int(vs.anim_group)) or ia.lower() in ("bikes", "quad", "null")
             box.label(text="vehicles.ide Anims: %s" % ia, icon='CHECKMARK' if ok else 'ERROR')
         box.prop(vs, "mf_2")
-
-        # ---- поворотники
-        box = lay.box()
-        box.label(text="Lights")
-        row = box.row(align=True)
-        row.prop(vs, "turn_left", toggle=True)
-        row.prop(vs, "turn_right", toggle=True)
-        row.prop(vs, "turn_blink", toggle=True)
-        row = box.row(align=True)
-        row.prop(vs, "hl_fl", toggle=True)
-        row.prop(vs, "hl_fr", toggle=True)
-        row = box.row(align=True)
-        row.prop(vs, "hl_rl", toggle=True)
-        row.prop(vs, "hl_rr", toggle=True)
-        box.prop(vs, "headlights", text="Headlights (all)", toggle=True, icon='LIGHT_SUN')
-        box.prop(vs, "hl_strength", slider=True)
 
         # ---- подвеска
         box = lay.box()
@@ -2691,8 +2709,8 @@ class VSIM_PT_vs_lines(Panel):
     bl_idname = "VSIM_PT_vs_lines"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = 'PrevVehToRenderRadmir'
-    bl_parent_id = "VSIM_PT_vs_main"
+    bl_category = TAB
+    bl_parent_id = "VSIM_PT_handling"
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw(self, context):
@@ -2976,8 +2994,8 @@ class VSIM_PT_vs_look(Panel):
     bl_idname = "VSIM_PT_vs_look"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = 'PrevVehToRenderRadmir'
-    bl_parent_id = "VSIM_PT_vs_main"
+    bl_category = TAB
+    bl_order = 4
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw(self, context):
@@ -3011,7 +3029,8 @@ classes = (
     VSIM_OT_vs_spin,
     VSIM_OT_vs_look_apply,
     VSIM_OT_vs_look_clear,
-    VSIM_PT_vs_main,
+    VSIM_PT_handling,
+    VSIM_PT_pose,
     VSIM_PT_vs_flags,
     VSIM_PT_vs_mflags,
     VSIM_PT_vs_hflags,

@@ -6,6 +6,7 @@ import time
 
 TABLES = ("vehicle_info", "paintjobs", "paintjobs_vehicle")     # дампы, которые нужны в папке
 TUNING_FILE = "tuning.json"     # необязательный файл в той же папке: только названия и цены деталей
+BRANDS_FILE = "brands.txt"      # необязательный файл там же: номер марки из vehicle_info и её название, в строке "1 Марка"
 FOLDER = "BlenderHassleAddons"
 CHECK_EVERY = 2.0               # секунд между проверками, не изменились ли файлы
 MAX_DUMP = 50 * 1024 * 1024     # файл больше не читаем: это не дамп одной таблицы
@@ -109,7 +110,10 @@ def _int(row, col):
 
 
 def _from_tables(tables):
-    cars = {r["modelid"]: {"n": (r.get("name") or "").strip(), "p": _int(r, "price"), "nopj": _int(r, "is_disable_paintjobs")}
+    cars = {r["modelid"]: {"n": (r.get("name") or "").strip(), "p": _int(r, "price"), "nopj": _int(r, "is_disable_paintjobs"),
+                         "brand": _int(r, "brand"), "year": _int(r, "year_issue"), "seats": _int(r, "max_seats"),
+                         "tank": _int(r, "fuel_max"), "trunk": _int(r, "capacity"), "rent": _int(r, "rent_price"),
+                         "fake": "" if r.get("fake_name") in (None, "NULL") else r["fake_name"].strip()}
             for r in tables.get("vehicle_info", ())}
     pjs = {r["id"]: {"n": (r.get("name") or "").strip(), "t": _int(r, "type"), "p": _int(r, "price")}
            for r in tables.get("paintjobs", ())}
@@ -179,6 +183,15 @@ def _load_tuning(path):
         return {}
 
 
+def _load_brands(path):
+    """{номер марки: название}"""
+    try:
+        text = _read_text(path)
+    except OSError:
+        return {}
+    return {int(m[1]): m[2].strip() for m in re.finditer(r"^[ \t]*(\d+)[ \t=;,]+(\S.*)$", text, re.M)}
+
+
 def part_type(dff):
     """Тип детали по началу имени её DFF или None"""
     return PREFIX_TYPES.get(dff.lower().split("_")[0])
@@ -191,8 +204,9 @@ def load(folder, root, find):
         return _DATA
     files = _dump_files(folder)
     tuning = os.path.join(folder, TUNING_FILE)
+    brands = os.path.join(folder, BRANDS_FILE)
     game = _game_files(root, find)
-    sig = (root, files, [_stat(p) for p in (tuning, game["veh_mods.ide"], game["CARMODS.DAT"], game["vehicles.ide"])])
+    sig = (root, files, [_stat(p) for p in (tuning, brands, game["veh_mods.ide"], game["CARMODS.DAT"], game["vehicles.ide"])])
     _state.update(key=(folder, root), time=now)
     if _DATA and sig == _state["sig"]:
         return _DATA
@@ -213,7 +227,7 @@ def load(folder, root, find):
             compat[mid] = ids
     _DATA.clear()
     _DATA.update(cars=cars, pjs=pjs, links=links, comps=comps, generic=generic, compat=compat, mods=mods, carmods=carmods,
-                 sources=sources)
+                 sources=sources, brands=_load_brands(brands))
     return _DATA
 
 

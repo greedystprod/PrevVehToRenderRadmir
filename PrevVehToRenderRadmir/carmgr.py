@@ -1,4 +1,5 @@
 """Car Manager: винилы и тюнинг-детали машины из файлов игры. Отдельная вкладка Car Manager"""
+import collections
 import importlib
 import math
 import os
@@ -29,16 +30,6 @@ TYPE_TITLES = (
 
 def main():
     return importlib.import_module(__package__)
-
-
-def has_vinyls():
-    """Дампы винилов на месте"""
-    return bool(data()["pjs"])
-
-
-def has_parts():
-    """В папке игры нашёлся veh_mods.ide"""
-    return bool(data()["mods"])
 
 
 def data():
@@ -81,18 +72,6 @@ def _game_find(fname, *subdirs):
     return None
 
 
-def pj_file(pj_id, mid):
-    """Путь к TXD винила и имя текстуры в нём, либо (None, имя)"""
-    p = data()["pjs"].get(str(pj_id))
-    if p is None:
-        return None, ""
-    if p["t"] == 1:
-        path = _game_find("%d.txd" % mid, ("models", "paintjobs", "individual"))
-    else:
-        path = _game_find(p["n"] + ".txd", ("models", "paintjobs", "common"))
-    return path, p["n"]
-
-
 def part_files(comp_id):
     """(путь DFF, путь TXD) детали или None"""
     mod = data()["mods"].get(str(comp_id))
@@ -106,6 +85,70 @@ def part_files(comp_id):
 
 
 # ------------------------------------------------------------------ винилы
+
+INDIVIDUAL = ("models", "paintjobs", "individual")     # <ID машины>.txd, каждая текстура внутри это винил
+COMMON = ("models", "paintjobs", "common")             # каждый TXD это винил для любой машины
+
+Vinyl = collections.namedtuple("Vinyl", "key name path ids price")     # ids и price из дампов, без них [] и None
+
+
+def vinyl_folder():
+    """Папка models/paintjobs или None"""
+    path = os.path.join(main().game_dir(), *COMMON[:-1])
+    return path if os.path.isdir(path) else None
+
+
+def _common_names():
+    """Имена TXD общих винилов. Папка перечитывается, когда меняется"""
+    path = os.path.join(main().game_dir(), *COMMON)
+    try:
+        mtime = os.path.getmtime(path)
+        if _common["key"] != (path, mtime):
+            _common["names"] = sorted((f[:-4] for f in os.listdir(path) if f.lower().endswith(".txd")), key=_name_key)
+            _common["key"] = (path, mtime)
+    except OSError:
+        return []
+    return _common["names"]
+
+
+_common = {"key": None, "names": []}
+
+
+def _vinyl(kind, name, path, mid):
+    """Винил из файла игры, дополненный ID и ценой из дампов"""
+    d = data()
+    index = d.get("_pj_names")
+    if index is None:
+        index = d["_pj_names"] = {}
+        for pid, p in d["pjs"].items():
+            index.setdefault((p["t"], p["n"].lower()), []).append(int(pid))
+    ids = index.get((1 if kind == "individual" else 0, name.lower()), [])
+    linked = d["links"].get(str(mid), ())
+    ids = sorted(ids, key=lambda i: (i not in linked, i))       # одно имя бывает у нескольких ID, привязанный к машине первый
+    return Vinyl("%s/%s" % (kind, name), name, path, ids, d["pjs"][str(ids[0])]["p"] if ids else None)
+
+
+def car_vinyls(mid):
+    """(индивидуальные, общие) винилы машины по файлам игры"""
+    path = _game_find("%d.txd" % mid, INDIVIDUAL)
+    own = [_vinyl("individual", tex.name, path, mid) for tex in game_textures._txd_index(path).values()] if path else []
+    own.sort(key=lambda v: _name_key(v.name))
+    folder = os.path.join(main().game_dir(), *COMMON)
+    return own, [_vinyl("common", name, os.path.join(folder, name + ".txd"), mid) for name in _common_names()]
+
+
+def lost_vinyls(mid, own):
+    """Имена винилов, которые в базе привязаны к машине, а в её TXD их нет"""
+    d = data()
+    have = {v.name.lower() for v in own}
+    names = {d["pjs"][str(p)]["n"] for p in d["links"].get(str(mid), ()) if d["pjs"][str(p)]["t"] == 1}
+    return sorted((n for n in names if n.lower() not in have), key=_name_key)
+
+
+def find_vinyl(key, mid):
+    own, common = car_vinyls(mid)
+    return next((v for v in own + common if v.key == key), None)
+
 
 def _load_image(path, tex_name):
     """TXD -> картинка Blender (RGBA). Повторно не декодируется"""
@@ -158,28 +201,27 @@ def vinyl_clear(scene):
             node.image = orig
             del node["vsim_pj_orig"]
             n += 1
-    scene.vsim_cm.vinyl = 0
+    scene.vsim_cm.vinyl_key = ""
     return n
 
 
-def vinyl_apply(scene, pj_id):
+def vinyl_apply(scene, key):
     cm = scene.vsim_cm
-    mid = model_id(scene.vsim)
-    path, tname = pj_file(pj_id, mid)
-    if path is None:
-        return 'ERROR', "Нет файла винила для %s" % tname
+    v = find_vinyl(key, model_id(scene.vsim))
+    if v is None:
+        return 'ERROR', "Винила %s нет в файлах игры" % key.split("/")[-1]
     nodes = _remap_nodes(scene)
     if not nodes:
         return 'ERROR', "В машине нет материала с текстурой remap (кузов)"
-    img = _load_image(path, tname)
+    img = _load_image(v.path, v.name)
     if img is None:
-        return 'ERROR', "В %s нет текстуры" % os.path.basename(path)
+        return 'ERROR', "В %s нет текстуры" % os.path.basename(v.path)
     for node in nodes:
         if "vsim_pj_orig" not in node:
             node["vsim_pj_orig"] = node.image.name if node.image else ""
         node.image = img
-    cm.vinyl = int(pj_id)
-    return 'INFO', "Винил %s установлен" % tname
+    cm.vinyl_key = key
+    return 'INFO', "Винил %s установлен" % v.name
 
 
 # ------------------------------------------------------------------ детали
@@ -398,8 +440,8 @@ def part_install(scene, comp_id):
     colors.apply(scene)
     if scene.vsim_cm.tint_on:
         tint_apply(scene)
-    if scene.vsim_cm.vinyl:
-        vinyl_apply(scene, scene.vsim_cm.vinyl)     # материалы remap новой детали тоже получают винил
+    if scene.vsim_cm.vinyl_key:
+        vinyl_apply(scene, scene.vsim_cm.vinyl_key)     # материалы remap новой детали тоже получают винил
     # Игра берёт у детали только меш и ставит его ровно в узел машины, положение из DFF детали не учитывается
     bpy.context.view_layer.update()
     meshes = [o for o in new if o.type == 'MESH']
@@ -481,18 +523,6 @@ def parts_problems(dff_name):
     out = [("Нет в veh_mods.ide:", [x for x in stems if x.lower() not in _by_dff()]),
            ("Неизвестный тип:", [x for x in stems if carmgr_data.part_type(x) is None])]
     return [(title, names) for title, names in out if names]
-
-
-def car_vinyls(mid):
-    """(индивидуальные, общие): списки (pj_id, имя, цена)"""
-    d = data()
-    own = [(p, d["pjs"][str(p)]["n"], d["pjs"][str(p)]["p"]) for p in d["links"].get(str(mid), []) if str(p) in d["pjs"]]
-    car = d["cars"].get(str(mid), {})
-    common = []
-    if not car.get("nopj"):
-        common = [(int(k), v["n"], v["p"]) for k, v in d["pjs"].items() if v["t"] == 0 and v["n"] != "none"]
-        common.sort(key=lambda r: (len(r[1]), r[1]))
-    return own, common
 
 
 # ------------------------------------------------------------------ интерфейс
@@ -786,7 +816,7 @@ class VSIM_CarMgrProps(PropertyGroup):
     sort: EnumProperty(name="Sort", default='NAME', items=[
         ('ID', "ID", "Детали по порядку ID"),
         ('NAME', "Name", "Детали по номеру в имени DFF: _t1, _t2, _t10. Диски по названию")])
-    vinyl: IntProperty(default=0)
+    vinyl_key: StringProperty(default="")
     wheel: IntProperty(default=0)
 
 
@@ -811,22 +841,46 @@ def _cars_of(item_id, table):
     return index.get(item_id, [])
 
 
+def car_title(mid):
+    """Марка и модель машины из дампа или пустая строка"""
+    d = data()
+    car = d["cars"].get(str(mid))
+    if car is None:
+        return ""
+    brand = d["brands"].get(car["brand"], "")
+    return car["n"] if car["n"].lower().startswith(brand.lower()) else "%s %s" % (brand, car["n"])
+
+
+def car_facts(mid):
+    """Что о машине известно из дампа: (длинные строки, короткие), [(подпись, значение)]. Пустые и нулевые пропускаются"""
+    car = data()["cars"].get(str(mid), {})
+    wide = [("Другое имя", car.get("fake")), ("Цена", car.get("p") and _money(car["p"])),
+            ("Аренда", car.get("rent") and _money(car["rent"]))]
+    narrow = [("Год", car.get("year")), ("Мест", car.get("seats")), ("Бак", car.get("tank")), ("Багажник", car.get("trunk"))]
+    return tuple([(label, str(value)) for label, value in rows if value] for rows in (wide, narrow))
+
+
 def _cars_text(mids):
     """Строки подсказки: ID и название машины"""
-    cars = data()["cars"]
-    return ["Машина: ID %d, %s" % (m, cars[str(m)]["n"] if str(m) in cars else "нет в дампе vehicle_info") for m in sorted(mids)]
+    return ["Машина: ID %d, %s" % (m, car_title(m) or "нет в дампе vehicle_info") for m in sorted(mids)]
 
 
-def vinyl_info(pj_id, mid):
+def vinyl_info(key, mid):
     """Подсказка винила"""
-    p = data()["pjs"].get(str(pj_id))
-    if p is None:
-        return "Винила с ID %d нет в базе" % pj_id
-    path = pj_file(pj_id, mid)[0]
-    lines = ["Винил %s" % p["n"], "ID винила в базе: %d" % pj_id]
-    lines += _cars_text(_cars_of(pj_id, "links")) or (
-        ["Общий, к одной машине не привязан"] if p["t"] == 0 else ["Машина в базе не указана"])
-    lines.append("Файл: %s" % (os.path.basename(path) if path else "не найден в папке игры"))
+    v = find_vinyl(key, mid)
+    if v is None:
+        return "Винила нет в файлах игры"
+    lines = ["Винил %s" % v.name, "Файл: %s" % os.path.basename(v.path)]
+    if v.ids:
+        lines.append("ID в базе: " + ", ".join(map(str, v.ids)))
+        if v.price:
+            lines.append("Цена: " + _money(v.price))
+    elif data()["pjs"]:
+        lines.append("В базе такого винила нет")
+    if key.startswith("common/"):
+        lines.append("Общий, подходит любой машине")
+    elif v.ids:
+        lines += _cars_text({m for i in v.ids for m in _cars_of(i, "links")}) or ["В базе не привязан ни к одной машине"]
     return "\n".join(lines)
 
 
@@ -854,6 +908,10 @@ def _match(text, row_name, row_id):
     return not t or t in row_name.lower() or t == str(row_id)
 
 
+def _vinyl_filter(text, vinyls):
+    return [v for v in vinyls if _match(text, v.name, "") or text.strip() in map(str, v.ids)]
+
+
 class VSIM_OT_cm_presets(Operator):
     bl_idname = "vsim.cm_presets"
     bl_label = "Convert materials"
@@ -872,14 +930,14 @@ class VSIM_OT_cm_vinyl(Operator):
     bl_description = "Заменить текстуру remap кузова на винил из файлов игры, родная текстура запоминается"
     bl_options = {'REGISTER', 'UNDO'}
 
-    pj: IntProperty()
+    key: StringProperty()
 
     @classmethod
     def description(cls, context, properties):
-        return vinyl_info(properties.pj, model_id(context.scene.vsim))
+        return vinyl_info(properties.key, model_id(context.scene.vsim))
 
     def execute(self, context):
-        level, msg = vinyl_apply(context.scene, self.pj)
+        level, msg = vinyl_apply(context.scene, self.key)
         self.report({level}, msg)
         return {'CANCELLED'} if level == 'ERROR' else {'FINISHED'}
 
@@ -938,15 +996,38 @@ class VSIM_PT_cm_main(Panel):
 
     def draw(self, context):
         lay = self.layout
+        m = main()
         vs, cm = context.scene.vsim, context.scene.vsim_cm
+        row = lay.row(align=True)
+        row.label(text="ID or DFF name")
+        row.operator("vsim.vs_open_prefs", text="", icon='PREFERENCES')
+        col = lay.column(align=True)
+        col.prop(vs, "car_query", text="")
+        row = col.row(align=True)
+        row.operator("vsim.car_import", icon='IMPORT')
+        row.operator("vsim.vs_load", icon='FILE_REFRESH').detect = True
+        if not os.path.isdir(m.game_dir()):
+            lay.label(text="Укажи папку игры", icon='ERROR')
         mid = model_id(vs)
         if not mid:
-            lay.label(text="Загрузи машину во вкладке PrevVehToRenderRadmir (Load car)", icon='INFO')
             return
-        car = data()["cars"].get(str(mid), {})
-        lay.label(text="%d  %s" % (mid, car.get("n") or vs.car_name), icon='AUTO')
-        if car.get("p"):
-            lay.label(text="Цена: %s" % _money(car["p"]))
+        box = lay.box()
+        box.label(text=car_title(mid) or vs.car_name, icon='AUTO')
+        wide, narrow = car_facts(mid)
+        col = box.column(align=True)
+        for label, value in wide:
+            col.label(text="%s: %s" % (label, value))
+        grid = col.grid_flow(row_major=True, columns=2, even_columns=True, align=True)
+        for label, value in [("ID", str(mid)), ("DFF", vs.car_name)] + narrow:
+            grid.label(text="%s: %s" % (label, value))
+        lost = game_textures.missing
+        if lost:
+            col = lay.box().column(align=True)
+            col.label(text="Нет текстур: %d" % len(lost), icon='ERROR')
+            for name in lost[:10]:
+                col.label(text=name)
+            if len(lost) > 10:
+                col.label(text="Весь список в консоли")
         row = lay.row(align=True)
         row.prop(cm, "primary")
         row.prop(cm, "secondary")
@@ -957,18 +1038,10 @@ class VSIM_PT_cm_main(Panel):
         sub.prop(cm, "tint_alpha", text="Opacity")
         lay.operator("vsim.cm_presets", icon='MATERIAL')
         lay.prop(cm, "world_on", toggle=True, icon='WORLD')
-        missing = carmgr_data.missing_tables(data())
-        if missing:
-            col = lay.box().column(align=True)
-            col.label(text="Нет дампов: " + ", ".join(missing), icon='INFO')
-            col.label(text="Положи файлы .sql в папку:")
-            col.label(text=main().dumps_dir())
-        if not (has_vinyls() or has_parts()):
-            return
         lay.prop(cm, "search", icon='VIEWZOOM')
         row = lay.row()
-        row.operator("vsim.cm_part_remove", text="Убрать все детали", icon='X').ptype = "ALL"
-        row.operator("vsim.cm_vinyl_clear", text="Убрать винил", icon='X')
+        row.operator("vsim.cm_part_remove", text="Тюнинг", icon='X').ptype = "ALL"
+        row.operator("vsim.cm_vinyl_clear", text="Винил", icon='X')
 
 
 class VSIM_PT_cm_files(Panel):
@@ -977,11 +1050,12 @@ class VSIM_PT_cm_files(Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = CAT
+    bl_order = 5
     bl_options = {'DEFAULT_CLOSED'}
 
     @classmethod
     def poll(cls, context):
-        return has_vinyls() or has_parts()
+        return bool(model_id(context.scene.vsim))
 
     def draw(self, context):
         lay = self.layout
@@ -995,14 +1069,16 @@ class VSIM_PT_cm_files(Panel):
             ("TXD", _game_find(name + ".txd", ("models", "img", "cars_t"), ("models", "img", "cars"))),
         ]
         own, common = car_vinyls(mid)
-        for pid, pname, _p in own:
-            rows.append(("Винил " + pname, pj_file(pid, mid)[0]))
+        rows.append(("TXD винилов", _game_find("%d.txd" % mid, INDIVIDUAL)))
         n_parts = sum(len(v) for t, v in car_parts(vs.car_name).items() if t != "WHEELS")
         col = lay.column(align=True)
         for label, path in rows:
             r = col.row()
             r.label(text=label, icon='CHECKMARK' if path else 'ERROR')
             r.label(text=os.path.basename(path) if path else "нет файла")
+        missing = carmgr_data.missing_tables(data())
+        if missing:
+            col.label(text="Нет дампов: " + ", ".join(missing), icon='INFO')
         lay.label(text="Деталей для машины: %d, общих винилов: %d" % (n_parts, len(common)))
 
 
@@ -1012,39 +1088,46 @@ class VSIM_PT_cm_vinyl(Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = CAT
+    bl_order = 2
 
     @classmethod
     def poll(cls, context):
-        return has_vinyls()
+        return bool(model_id(context.scene.vsim))
 
-    def _rows(self, lay, rows, mid, cm):
-        shown = 0
-        for pid, pname, price in rows:
-            if not _match(cm.search, pname, pid):
-                continue
-            shown += 1
-            ok = pj_file(pid, mid)[0] is not None
-            r = lay.row(align=True)
-            r.enabled = ok
-            op = r.operator("vsim.cm_vinyl", text=_title(pid, pname, price),
-                            icon='CHECKMARK' if cm.vinyl == pid else ('NONE' if ok else 'ERROR'),
-                            depress=(cm.vinyl == pid))
-            op.pj = pid
-        return shown
+    def _buttons(self, lay, rows, cm, text):
+        for v in rows:
+            on = cm.vinyl_key == v.key
+            op = lay.operator("vsim.cm_vinyl", text=text(v), icon='CHECKMARK' if on else 'NONE', depress=on)
+            op.key = v.key
+        if not rows:
+            lay.label(text="нет")
 
     def draw(self, context):
         lay = self.layout
         cm = context.scene.vsim_cm
         mid = model_id(context.scene.vsim)
-        if not mid:
+        if vinyl_folder() is None:
+            col = lay.column(align=True)
+            col.label(text="Нет папки игры:", icon='ERROR')
+            col.label(text=os.path.join(*COMMON[:-1]))
             return
         own, common = car_vinyls(mid)
-        lay.label(text="Индивидуальные (%d)" % len(own))
-        col = lay.column(align=True)
-        if not self._rows(col, own, mid, cm):
-            col.label(text="нет")
-        lay.label(text="Общие (%d)" % len(common))
-        self._rows(lay.column(align=True), common, mid, cm)
+        box = lay.box()
+        box.label(text="%d.txd (%d)" % (mid, len(own)), icon='TEXTURE')
+        self._buttons(box.column(align=True), _vinyl_filter(cm.search, own), cm,
+                      lambda v: "%s   %s" % (v.name, _money(v.price)) if v.price else v.name)
+        lost = lost_vinyls(mid, own)
+        if lost:
+            col = box.column(align=True)
+            col.label(text="Есть в базе, нет в TXD:", icon='ERROR')
+            for name in lost:
+                col.label(text=name)
+        box = lay.box()
+        box.label(text="Общие (%d)" % len(common), icon='TEXTURE')
+        if data()["cars"].get(str(mid), {}).get("nopj"):
+            box.label(text="В базе запрещены", icon='INFO')
+        self._buttons(box.grid_flow(row_major=True, columns=2, even_columns=True, align=True),
+                      _vinyl_filter(cm.search, common), cm, lambda v: v.name)
 
 
 class VSIM_PT_cm_parts(Panel):
@@ -1053,6 +1136,7 @@ class VSIM_PT_cm_parts(Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = CAT
+    bl_order = 3
 
     @classmethod
     def poll(cls, context):

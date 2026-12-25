@@ -2,7 +2,7 @@
 import os
 
 import bpy
-from bpy.types import Operator, Panel
+from bpy.types import Operator
 
 from . import carmgr
 from .carmgr import main
@@ -52,7 +52,8 @@ def remove_car(scene):
         vs.wheel_set = "STOCK"
     finally:
         m._BUSY[0] = False
-    cm.vinyl = cm.wheel = 0
+    cm.vinyl_key = ""
+    cm.wheel = 0
     doomed = {o for o in scene.objects if MARK in o or "vsim_part" in o or "vsim_clone" in o or "vsim_helper" in o}
     for o in scene.objects:
         if "vsim_tune_src" in o:
@@ -123,21 +124,7 @@ class VSIM_OT_car_import(Operator):
         return {'FINISHED'}
 
 
-class VSIM_PT_car_import(Panel):
-    bl_label = "Import car"
-    bl_idname = "VSIM_PT_car_import"
-    bl_space_type = 'VIEW_3D'
-    bl_region_type = 'UI'
-    bl_category = 'PrevVehToRenderRadmir'
-
-    def draw(self, context):
-        col = self.layout.column(align=True)
-        col.label(text="ID or DFF name")
-        col.prop(context.scene.vsim, "car_query", text="")
-        col.operator("vsim.car_import", icon='IMPORT')
-
-
-classes = (VSIM_OT_car_import, VSIM_PT_car_import)
+classes = (VSIM_OT_car_import,)
 
 
 def register():
