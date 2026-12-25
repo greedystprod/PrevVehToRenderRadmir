@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PrevVehToRenderRadmir",
     "author": "Stanislav B.",
-    "version": (1, 17),
+    "version": (1, 18),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > PrevVehToRenderRadmir",
     "description": "Превью машины по handling.cfg и vehicles.ide: флаги, колёса, открытие дверей, капота и багажника",
@@ -990,7 +990,8 @@ def remove_wheel_clones(scene):
             obj.hide_set(False)
             del obj["vsim_hidden"]
         if "vsim_stock_hidden" in obj:
-            obj.hide_set(False)
+            if bpy.context.view_layer.objects.get(obj.name) is obj:     # в исключённой коллекции hide_set падает
+                obj.hide_set(False)
             del obj["vsim_stock_hidden"]
     return n
 
@@ -1113,6 +1114,8 @@ class VSIM_OT_vs_load(Operator):
         colors.apply(context.scene)
         tint.sync(context.scene)
         carmgr.convert_new(context.scene)
+        if not any(o.name.startswith("VSIM_tune_") for o in context.scene.objects):
+            context.scene.vsim_cm.wheel = 0     # машину с диском удалили руками
         return {'FINISHED'}
 
 
@@ -1518,7 +1521,8 @@ def _tune_clean(scene):
             bpy.data.objects.remove(obj, do_unlink=True)
     for obj in scene.objects:
         if "vsim_stock_hidden" in obj:
-            obj.hide_set(False)
+            if bpy.context.view_layer.objects.get(obj.name) is obj:     # в исключённой коллекции hide_set падает
+                obj.hide_set(False)
             del obj["vsim_stock_hidden"]
 
 

@@ -372,6 +372,11 @@ def component(comp_id):
     return {"n": named.get("n") or mod[0], "t": ptype, "p": named.get("p"), "dff": mod[0]}
 
 
+def is_installed(scene, comp_id):
+    """Стоит ли на машине эта деталь или этот диск"""
+    return scene.vsim_cm.wheel == comp_id or any(cid == comp_id for cid, _objs in _installed(scene).values())
+
+
 def _part_frame(root, dff_name):
     """(объект-узел, заменяет ли деталь родные меши, имя узла) для детали по имени её DFF"""
     low = dff_name.lower()
@@ -976,9 +981,13 @@ class VSIM_OT_cm_part(Operator):
 
     @classmethod
     def description(cls, context, properties):
-        return part_info(properties.comp)
+        info = part_info(properties.comp)
+        return info + "\nНажми, чтобы снять" if is_installed(context.scene, properties.comp) else info
 
     def execute(self, context):
+        if is_installed(context.scene, self.comp):      # второе нажатие снимает
+            part_remove(context.scene, component(self.comp)["t"])
+            return {'FINISHED'}
         level, msg = part_install(context.scene, self.comp)
         self.report({level}, msg)
         return {'CANCELLED'} if level == 'ERROR' else {'FINISHED'}
@@ -1163,7 +1172,7 @@ def _part_buttons(lay, rows, cur):
         ok = part_files(cid)[0] is not None
         row = col.row(align=True)
         row.enabled = ok
-        row.operator("vsim.cm_part", text=_title(cid, name, price), icon='CHECKMARK' if cur == cid else ('NONE' if ok else 'ERROR'),
+        row.operator("vsim.cm_part", text=_title(cid, name, price), icon='X' if cur == cid else ('NONE' if ok else 'ERROR'),
                      depress=cur == cid).comp = cid
 
 
