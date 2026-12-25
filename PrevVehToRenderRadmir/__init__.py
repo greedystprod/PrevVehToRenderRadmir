@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PrevVehToRenderRadmir",
     "author": "Stanislav B.",
-    "version": (1, 20),
+    "version": (1, 21),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > PrevVehToRenderRadmir",
     "description": "Превью машины по handling.cfg и vehicles.ide: флаги, колёса, открытие дверей, капота и багажника",
@@ -920,6 +920,33 @@ def _is_right(dummy):
     return re.match(r"wheel_r", _base(dummy.name)) is not None
 
 
+HALF_TURN = "vsim_half_turn"       # пометка: левое колесо уже развёрнуто
+
+
+def _half_turn(obj):
+    """Поворот на 180° вокруг вертикали дамми, вместе со смещением колеса от его центра"""
+    pinv = obj.matrix_parent_inverse
+    loc, rot, _scale = (pinv.inverted_safe() @ Matrix.Rotation(math.pi, 4, 'Z') @ pinv
+                        @ Matrix.LocRotScale(obj.location, obj.matrix_basis.to_quaternion(), None)).decompose()
+    if obj.rotation_mode == 'QUATERNION':
+        obj.rotation_quaternion = rot
+    else:
+        obj.rotation_euler = rot.to_euler(obj.rotation_mode)
+    obj.location = loc
+
+
+def turn_own_wheels(scene):
+    """У части грузовиков узел wheel пустой, а в дамми лежат свои колёса wheel_lf, wheel_rf и т. д.
+    Все они сделаны как правые, левые игра разворачивает. Повторный вызов уже развёрнутые не трогает"""
+    if not any(o.type != 'MESH' and _base(o.name) == "wheel" for o in scene.objects):
+        return
+    for dummy in [o for o in scene.objects if _base(o.name) in WHEEL_DUMMIES and not _is_right(o)]:
+        for obj in dummy.children:
+            if obj.type == 'MESH' and "vsim_clone" not in obj and _base(obj.name).startswith("wheel_") and HALF_TURN not in obj:
+                _half_turn(obj)
+                obj[HALF_TURN] = True
+
+
 def wheel_sources(scene):
     """Откуда брать колесо для пустых дамми: (вид, список мешей, правое ли исходное).
     1) шаблоны wheel и wheel_alpha вне дамми, как в DFF, 2) меши внутри любого дамми, 3) одиночный меш wheel* вне дамми"""
@@ -1439,6 +1466,7 @@ def _apply_wheels(context):
     mult_f, mult_r = _wheel_mults(flags[1])
     rest_pose = rest_offsets(context) if vs.ground_snap else None
     restore_root_pose(context.scene)
+    turn_own_wheels(context.scene)
     placed, src_names = ensure_wheel_clones(context.scene)
     wheels = wheel_meshes(context.scene)
     if not wheels:
@@ -1692,6 +1720,9 @@ class VSIM_OT_vs_wheels_reset(Operator):
                 obj.scale = Vector(obj["vsim_rest_scale"])
                 del obj["vsim_rest_scale"]
                 n += 1
+            if HALF_TURN in obj:
+                _half_turn(obj)
+                del obj[HALF_TURN]
         restore_root_pose(context.scene)
         _BUSY[0] = True
         try:
