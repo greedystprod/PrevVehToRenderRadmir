@@ -167,6 +167,11 @@ def _game_files(root, find):
     return _state["game"]
 
 
+def game_files():
+    """{имя файла: путь} найденных файлов игры"""
+    return {k: v for k, v in _state["game"].items() if k != "root"}
+
+
 def _stat(path):
     try:
         st = os.stat(path)

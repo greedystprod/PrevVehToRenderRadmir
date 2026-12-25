@@ -4,13 +4,14 @@ import importlib
 import math
 import os
 import re
+import subprocess
 
 import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, StringProperty
 from bpy.types import Operator, Panel, PropertyGroup
 from mathutils import Matrix
 
-from . import carmgr_data, colors, game_textures, transparency, txd_reader
+from . import carmgr_data, colors, game_textures, tint, transparency, txd_reader
 
 CAT = "Car Manager"
 
@@ -438,8 +439,8 @@ def part_install(scene, comp_id):
     transparency.apply()
     m.hl_apply(scene)
     colors.apply(scene)
-    if scene.vsim_cm.tint_on:
-        tint_apply(scene)
+    if tint.active(scene.vsim_cm):
+        tint.apply(scene)
     if scene.vsim_cm.vinyl_key:
         vinyl_apply(scene, scene.vsim_cm.vinyl_key)     # материалы remap новой детали тоже получают винил
     # Игра берёт у детали только меш и ставит его ровно в узел машины, положение из DFF детали не учитывается
@@ -470,10 +471,9 @@ def part_install(scene, comp_id):
 
 
 def parts_clear(scene):
+    """Снять весь тюнинг, кроме дисков"""
     for t in list(_installed(scene)):
         part_remove(scene, t)
-    if scene.vsim_cm.wheel:
-        part_remove(scene, "WHEELS")
 
 
 def _name_key(name):
@@ -481,13 +481,8 @@ def _name_key(name):
     return [int(x) if x.isdecimal() else x for x in re.split(r"([0-9]+)", name.lower())]
 
 
-def _order(comp):
-    """Порядок деталей: _t1, _t2, _t10 по имени DFF. У дисков в имени DFF другой номер, поэтому они идут по названию"""
-    return _name_key(comp["n"] if comp["t"] == "WHEELS" else comp["dff"])
-
-
-def car_parts(dff_name):
-    """{тип: [(comp_id, имя, цена)]} деталей машины: строка CARMODS.DAT и все диски"""
+def car_parts(dff_name, sort='DFF'):
+    """{тип: [(comp_id, имя, цена)]} деталей машины: строка CARMODS.DAT и все диски. sort: ID, DFF или DB"""
     d = data()
     ids = set(d["generic"])
     for stem in d["carmods"].get(dff_name.lower(), ()):
@@ -496,7 +491,8 @@ def car_parts(dff_name):
     for cid in ids:
         c = component(cid)
         if c is not None:
-            out.setdefault(c["t"], []).append((_order(c), cid, c["n"], c["p"]))
+            name = c["dff"] if sort == 'DFF' else c["n"]
+            out.setdefault(c["t"], []).append(([] if sort == 'ID' else _name_key(name), cid, name, c["p"]))
     return {t: [r[1:] for r in sorted(rows, key=lambda r: r[:2])] for t, rows in out.items()}
 
 
@@ -712,100 +708,19 @@ def _on_world(self, context):
         print("[Car Manager]", msg)
 
 
-TINT_NODE = "VSIM_TINT"
-
-
-def _glass_materials(scene):
-    out, seen = [], set()
-    for o in scene.objects:
-        if o.type != 'MESH':
-            continue
-        for slot in o.material_slots:
-            mt = slot.material
-            if mt is not None and mt.node_tree and mt.name not in seen:
-                seen.add(mt.name)
-                if is_glass(mt):
-                    out.append(mt)
-    return out
-
-
-def tint_clear(scene):
-    """Вернуть родную прозрачность стекла"""
-    for mt in _glass_materials(scene):
-        nt = mt.node_tree
-        bsdf = next((n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED'), None)
-        node = nt.nodes.get(TINT_NODE)
-        if node is not None:
-            orig = nt.nodes.get(mt.get("vsim_tint_src", ""))
-            if bsdf is not None and orig is not None:
-                nt.links.new(orig.outputs[0], bsdf.inputs["Alpha"])
-            nt.nodes.remove(node)
-            if "vsim_tint_src" in mt:
-                del mt["vsim_tint_src"]
-        if bsdf is not None and "vsim_tint_orig" in mt:
-            bsdf.inputs["Alpha"].default_value = mt["vsim_tint_orig"]
-            del mt["vsim_tint_orig"]
-        if "vsim_tint_blend" in mt:
-            mt.blend_method = mt["vsim_tint_blend"]
-            del mt["vsim_tint_blend"]
-
-
-def tint_apply(scene):
-    """Прозрачность стекла = ползунок. Слой не трогает исходные узлы DragonFF"""
-    cm = scene.vsim_cm
-    if not cm.tint_on:
-        tint_clear(scene)
-        return 0
-    n = 0
-    for mt in _glass_materials(scene):
-        nt = mt.node_tree
-        bsdf = next((x for x in nt.nodes if x.type == 'BSDF_PRINCIPLED'), None)
-        if bsdf is None:
-            continue
-        alpha_in = bsdf.inputs["Alpha"]
-        node = nt.nodes.get(TINT_NODE)
-        if alpha_in.is_linked:
-            if node is None:
-                src = alpha_in.links[0].from_node
-                mt["vsim_tint_src"] = src.name
-                # альфа текстуры (первый вход узла Alpha * BaseAlpha) умножается на ползунок, константу DragonFF обходим
-                tex_alpha = None
-                if src.type == 'MATH' and src.inputs[0].is_linked:
-                    tex_alpha = src.inputs[0].links[0].from_socket
-                node = nt.nodes.new("ShaderNodeMath")
-                node.name = node.label = TINT_NODE
-                node.operation = 'MULTIPLY'
-                node.location = (bsdf.location.x - 220, bsdf.location.y - 520)
-                if tex_alpha is not None:
-                    nt.links.new(tex_alpha, node.inputs[0])
-                else:
-                    node.inputs[0].default_value = 1.0
-                    # источник без текстуры: связь остаётся прежней, только множим результат
-                    nt.links.new(alpha_in.links[0].from_socket, node.inputs[0])
-                nt.links.new(node.outputs[0], alpha_in)
-            node.inputs[1].default_value = cm.tint_alpha
-        else:
-            if "vsim_tint_orig" not in mt:
-                mt["vsim_tint_orig"] = alpha_in.default_value
-            alpha_in.default_value = cm.tint_alpha
-        if "vsim_tint_blend" not in mt:
-            mt["vsim_tint_blend"] = mt.blend_method
-        mt.blend_method = 'BLEND' if cm.tint_alpha < 0.999 else mt.blend_method
-        n += 1
-    return n
-
-
-def _on_tint(self, context):
-    tint_apply(context.scene)
-
-
 class VSIM_CarMgrProps(PropertyGroup):
     world_on: BoolProperty(name="Game world", default=False, update=_on_world,
                            description="Освещение и отражения из карты окружения игры (euros86speca из vehicle.txd, Mirror Ball) вместо мира Blender")
-    tint_on: BoolProperty(name="Glass tint", default=False, update=_on_tint,
-                          description="Своя прозрачность стекла вместо родной из DFF. Выключение возвращает родную")
-    tint_alpha: FloatProperty(name="Opacity", min=0.0, max=1.0, default=0.7, precision=2, subtype='FACTOR', update=_on_tint,
-                              description="Непрозрачность стекла: 0 прозрачное, 1 глухое")
+    glass_tint: FloatProperty(name="Glass tint", min=0.0, max=2.0, default=1.0, precision=2, subtype='FACTOR', update=tint.on_glass,
+                              description="Множитель альфы всех материалов, у которых она в DFF ниже 0.95, кроме стёкол Toner. "
+                                          "1 как в DFF, меньше прозрачнее, больше темнее")
+    toner_f: FloatProperty(name="Toner F", min=0.0, max=1.0, default=1.0, precision=2, subtype='FACTOR',
+                           update=tint.on_toner("toner_f"), description="Альфа лобового стекла, текстура lob_steklo")
+    toner_m: FloatProperty(name="Toner M", min=0.0, max=1.0, default=1.0, precision=2, subtype='FACTOR',
+                           update=tint.on_toner("toner_m"), description="Альфа передних боковых стёкол, текстура pered_steklo")
+    toner_r: FloatProperty(name="Toner R", min=0.0, max=1.0, default=1.0, precision=2, subtype='FACTOR',
+                           update=tint.on_toner("toner_r"), description="Альфа задних стёкол, текстура zad_steklo")
+    toners_on: StringProperty(default="")       # какие Toner двигали, остальные показывают альфу из DFF
     primary: FloatVectorProperty(name="Primary", subtype='COLOR', size=3, min=0.0, max=1.0, default=COLOR_DEFAULT,
                                  description="Цвет всех материалов сцены, с маркером основного цвета кузова или с названием на prim",
                                  update=_on_color)
@@ -813,9 +728,10 @@ class VSIM_CarMgrProps(PropertyGroup):
                                    description="Цвет всех материалов сцены, с маркером второго цвета кузова или с названием на sec",
                                    update=_on_color)
     search: StringProperty(name="Search", description="Фильтр списков винилов и деталей по названию или ID", default="")
-    sort: EnumProperty(name="Sort", default='NAME', items=[
-        ('ID', "ID", "Детали по порядку ID"),
-        ('NAME', "Name", "Детали по номеру в имени DFF: _t1, _t2, _t10. Диски по названию")])
+    sort: EnumProperty(name="Sort", default='DFF', items=[
+        ('ID', "ID", "По порядку ID"),
+        ('DFF', "DFF", "По имени DFF: _t1, _t2, _t10"),
+        ('DB', "Name", "По названию из базы, без базы по имени DFF")])
     vinyl_key: StringProperty(default="")
     wheel: IntProperty(default=0)
 
@@ -903,6 +819,56 @@ def part_info(comp_id):
     return "\n".join(lines)
 
 
+def used_files(scene):
+    """[(раздел, [(подпись, путь или None)])] файлов, из которых собрана машина в сцене"""
+    from . import carload
+    m = main()
+    vs, cm = scene.vsim, scene.vsim_cm
+    mid = model_id(vs)
+    root = m.game_dir()
+    models = [("Импорт вручную" if carload.foreign_car(scene) else "Машина", carload.find_dff(vs.car_name))]
+    models += [(dict(TYPE_TITLES).get(t, t), part_files(cid)[0]) for t, (cid, _objs) in sorted(_installed(scene).items())]
+    if any("vsim_clone" in o and o.name.startswith("VSIM_tune_") for o in scene.objects) and vs.tuning_wheel is not None:
+        models.append(("Диски", vs.tuning_wheel.get("vsim_tune_src")))
+    names = set()
+    for mt in {s.material for o in scene.objects if o.type == 'MESH' for s in o.material_slots if s.material is not None}:
+        for node in mt.node_tree.nodes if mt.node_tree else ():
+            if node.type == 'TEX_IMAGE' and node.image is not None and game_textures.KEY in node.image:
+                names.add(node.image[game_textures.KEY].split("/")[0])
+    textures = [("", game_textures._find(root, game_textures.SHARED + game_textures.CAR_TXD, n)) for n in sorted(names)]
+    vinyl = find_vinyl(cm.vinyl_key, mid) if cm.vinyl_key else None
+    if vinyl is not None:
+        textures.append(("Винил", vinyl.path))
+    game = carmgr_data.game_files()
+    config = [("", m.find_in_game(root, "handling.cfg", ("customsaa2",)))]
+    config += [("", game.get(n) or None) for n in ("vehicles.ide", "CARMODS.DAT", "veh_mods.ide")]
+    base = [("", p) for p in sorted(set(data()["sources"].values()))]
+    return [(title, rows) for title, rows in (("DFF", models), ("TXD", textures), ("Настройки игры", config), ("База", base)) if rows]
+
+
+class VSIM_OT_show_file(Operator):
+    bl_idname = "vsim.show_file"
+    bl_label = "Show in folder"
+    bl_description = "Открыть папку, в которой лежит файл"
+
+    path: StringProperty(options={'SKIP_SAVE'})
+
+    @classmethod
+    def description(cls, context, properties):
+        return "Показать в папке:\n" + properties.path
+
+    def execute(self, context):
+        path = os.path.normpath(self.path)
+        if not os.path.isfile(path):
+            self.report({'ERROR'}, "Файла уже нет: %s" % path)
+            return {'CANCELLED'}
+        if os.name == "nt":
+            subprocess.Popen('explorer /select,"%s"' % path)        # проводник сам выделит файл
+        else:
+            bpy.ops.wm.path_open(filepath=os.path.dirname(path))
+        return {'FINISHED'}
+
+
 def _match(text, row_name, row_id):
     t = text.strip().lower()
     return not t or t in row_name.lower() or t == str(row_id)
@@ -934,9 +900,13 @@ class VSIM_OT_cm_vinyl(Operator):
 
     @classmethod
     def description(cls, context, properties):
-        return vinyl_info(properties.key, model_id(context.scene.vsim))
+        info = vinyl_info(properties.key, model_id(context.scene.vsim))
+        return info + "\nНажми, чтобы снять" if properties.key == context.scene.vsim_cm.vinyl_key else info
 
     def execute(self, context):
+        if self.key == context.scene.vsim_cm.vinyl_key:     # второе нажатие снимает
+            vinyl_clear(context.scene)
+            return {'FINISHED'}
         level, msg = vinyl_apply(context.scene, self.key)
         self.report({level}, msg)
         return {'CANCELLED'} if level == 'ERROR' else {'FINISHED'}
@@ -1031,120 +1001,144 @@ class VSIM_PT_cm_main(Panel):
         row = lay.row(align=True)
         row.prop(cm, "primary")
         row.prop(cm, "secondary")
-        row = lay.row(align=True)
-        row.prop(cm, "tint_on", text="Glass tint", toggle=True)
-        sub = row.row(align=True)
-        sub.enabled = cm.tint_on
-        sub.prop(cm, "tint_alpha", text="Opacity")
         lay.operator("vsim.cm_presets", icon='MATERIAL')
         lay.prop(cm, "world_on", toggle=True, icon='WORLD')
+        col = lay.column(align=True)
+        col.prop(cm, "glass_tint", slider=True)
+        found = tint.originals()
+        for prop, _title, _texture, _what in tint.TONERS:
+            sub = col.row(align=True)
+            sub.enabled = prop in found
+            sub.prop(cm, prop, slider=True)
+        col.operator("vsim.tint_reset", icon='LOOP_BACK')
+        col = lay.column(align=True)
+        for text, op, ptype, on in (("Снять винил", "vsim.cm_vinyl_clear", None, cm.vinyl_key),
+                                    ("Снять диски", "vsim.cm_part_remove", "WHEELS", cm.wheel),
+                                    ("Снять тюнинг", "vsim.cm_part_remove", "ALL", _installed(context.scene))):
+            sub = col.row(align=True)
+            sub.enabled = bool(on)
+            button = sub.operator(op, text=text, icon='X')
+            if ptype:
+                button.ptype = ptype
         lay.prop(cm, "search", icon='VIEWZOOM')
-        row = lay.row()
-        row.operator("vsim.cm_part_remove", text="Тюнинг", icon='X').ptype = "ALL"
-        row.operator("vsim.cm_vinyl_clear", text="Винил", icon='X')
 
 
-class VSIM_PT_cm_files(Panel):
+class _CarPanel:
+    """Общее у списков: вкладка и то, что без машины они не нужны"""
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = CAT
+
+    @classmethod
+    def poll(cls, context):
+        return bool(model_id(context.scene.vsim))
+
+
+class VSIM_PT_cm_files(_CarPanel, Panel):
     bl_label = "Files"
     bl_idname = "VSIM_PT_cm_files"
-    bl_space_type = 'VIEW_3D'
-    bl_region_type = 'UI'
-    bl_category = CAT
-    bl_order = 5
+    bl_order = 7
     bl_options = {'DEFAULT_CLOSED'}
 
-    @classmethod
-    def poll(cls, context):
-        return bool(model_id(context.scene.vsim))
-
     def draw(self, context):
-        lay = self.layout
-        vs = context.scene.vsim
-        mid = model_id(vs)
-        if not mid:
-            return
-        name = vs.car_name
-        rows = [
-            ("DFF", _game_find(name + ".dff", ("models", "img", "cars"), ("models", "img", "cars2"))),
-            ("TXD", _game_find(name + ".txd", ("models", "img", "cars_t"), ("models", "img", "cars"))),
-        ]
-        own, common = car_vinyls(mid)
-        rows.append(("TXD винилов", _game_find("%d.txd" % mid, INDIVIDUAL)))
-        n_parts = sum(len(v) for t, v in car_parts(vs.car_name).items() if t != "WHEELS")
-        col = lay.column(align=True)
-        for label, path in rows:
-            r = col.row()
-            r.label(text=label, icon='CHECKMARK' if path else 'ERROR')
-            r.label(text=os.path.basename(path) if path else "нет файла")
+        for title, rows in used_files(context.scene):
+            col = self.layout.box().column(align=True)
+            col.label(text=title)
+            for label, path in rows:
+                row = col.row(align=True)
+                if label:
+                    row.label(text=label)
+                row.label(text=os.path.basename(path) if path else "нет файла", icon='NONE' if path else 'ERROR')
+                if path:
+                    row.operator("vsim.show_file", text="", icon='FILE_FOLDER').path = path
         missing = carmgr_data.missing_tables(data())
         if missing:
-            col.label(text="Нет дампов: " + ", ".join(missing), icon='INFO')
-        lay.label(text="Деталей для машины: %d, общих винилов: %d" % (n_parts, len(common)))
+            self.layout.label(text="Нет дампов: " + ", ".join(missing), icon='INFO')
 
 
-class VSIM_PT_cm_vinyl(Panel):
-    bl_label = "Vinyls"
-    bl_idname = "VSIM_PT_cm_vinyl"
-    bl_space_type = 'VIEW_3D'
-    bl_region_type = 'UI'
-    bl_category = CAT
-    bl_order = 2
+def _vinyl_buttons(lay, rows, cm, text):
+    for v in rows:
+        on = cm.vinyl_key == v.key
+        lay.operator("vsim.cm_vinyl", text=text(v), icon='X' if on else 'NONE', depress=on).key = v.key
+    if not rows:
+        lay.label(text="нет")
 
-    @classmethod
-    def poll(cls, context):
-        return bool(model_id(context.scene.vsim))
 
-    def _buttons(self, lay, rows, cm, text):
-        for v in rows:
-            on = cm.vinyl_key == v.key
-            op = lay.operator("vsim.cm_vinyl", text=text(v), icon='CHECKMARK' if on else 'NONE', depress=on)
-            op.key = v.key
-        if not rows:
-            lay.label(text="нет")
+def _vinyl_folder_missing(lay):
+    if vinyl_folder() is not None:
+        return False
+    col = lay.column(align=True)
+    col.label(text="Нет папки игры:", icon='ERROR')
+    col.label(text=os.path.join(*COMMON[:-1]))
+    return True
+
+
+class VSIM_PT_livery_own(_CarPanel, Panel):
+    bl_label = "Livery Individual"
+    bl_idname = "VSIM_PT_livery_own"
+    bl_order = 1
 
     def draw(self, context):
         lay = self.layout
         cm = context.scene.vsim_cm
         mid = model_id(context.scene.vsim)
-        if vinyl_folder() is None:
-            col = lay.column(align=True)
-            col.label(text="Нет папки игры:", icon='ERROR')
-            col.label(text=os.path.join(*COMMON[:-1]))
+        if _vinyl_folder_missing(lay):
             return
-        own, common = car_vinyls(mid)
-        box = lay.box()
-        box.label(text="%d.txd (%d)" % (mid, len(own)), icon='TEXTURE')
-        self._buttons(box.column(align=True), _vinyl_filter(cm.search, own), cm,
-                      lambda v: "%s   %s" % (v.name, _money(v.price)) if v.price else v.name)
+        own = car_vinyls(mid)[0]
+        lay.label(text="%d.txd (%d)" % (mid, len(own)), icon='TEXTURE')
+        _vinyl_buttons(lay.column(align=True), _vinyl_filter(cm.search, own), cm,
+                       lambda v: "%s   %s" % (v.name, _money(v.price)) if v.price else v.name)
         lost = lost_vinyls(mid, own)
         if lost:
-            col = box.column(align=True)
+            col = lay.column(align=True)
             col.label(text="Есть в базе, нет в TXD:", icon='ERROR')
             for name in lost:
                 col.label(text=name)
-        box = lay.box()
-        box.label(text="Общие (%d)" % len(common), icon='TEXTURE')
-        if data()["cars"].get(str(mid), {}).get("nopj"):
-            box.label(text="В базе запрещены", icon='INFO')
-        self._buttons(box.grid_flow(row_major=True, columns=2, even_columns=True, align=True),
-                      _vinyl_filter(cm.search, common), cm, lambda v: v.name)
 
 
-class VSIM_PT_cm_parts(Panel):
-    bl_label = "Tuning parts"
-    bl_idname = "VSIM_PT_cm_parts"
-    bl_space_type = 'VIEW_3D'
-    bl_region_type = 'UI'
-    bl_category = CAT
-    bl_order = 3
-
-    @classmethod
-    def poll(cls, context):
-        return bool(model_id(context.scene.vsim))
+class VSIM_PT_livery_common(_CarPanel, Panel):
+    bl_label = "Livery Common"
+    bl_idname = "VSIM_PT_livery_common"
+    bl_order = 2
+    bl_options = {'DEFAULT_CLOSED'}
 
     def draw(self, context):
         lay = self.layout
         cm = context.scene.vsim_cm
+        mid = model_id(context.scene.vsim)
+        if _vinyl_folder_missing(lay):
+            return
+        if data()["cars"].get(str(mid), {}).get("nopj"):
+            lay.label(text="В базе запрещены", icon='INFO')
+        _vinyl_buttons(lay.grid_flow(row_major=True, columns=2, even_columns=True, align=True),
+                       _vinyl_filter(cm.search, car_vinyls(mid)[1]), cm, lambda v: v.name)
+
+
+def _part_buttons(lay, rows, cur):
+    col = lay.column(align=True)
+    for cid, name, price in rows:
+        ok = part_files(cid)[0] is not None
+        row = col.row(align=True)
+        row.enabled = ok
+        row.operator("vsim.cm_part", text=_title(cid, name, price), icon='CHECKMARK' if cur == cid else ('NONE' if ok else 'ERROR'),
+                     depress=cur == cid).comp = cid
+
+
+def _part_rows(context, types):
+    """[(тип, заголовок, строки)] деталей с учётом поиска и сортировки"""
+    cm = context.scene.vsim_cm
+    parts = car_parts(context.scene.vsim.car_name, cm.sort)
+    out = [(t, title, [r for r in parts.get(t, ()) if _match(cm.search, r[1], r[0])]) for t, title in TYPE_TITLES if t in types]
+    return [row for row in out if row[2]]
+
+
+class VSIM_PT_cm_parts(_CarPanel, Panel):
+    bl_label = "Tuning"
+    bl_idname = "VSIM_PT_cm_parts"
+    bl_order = 3
+
+    def draw(self, context):
+        lay = self.layout
         problems = parts_problems(context.scene.vsim.car_name)
         if problems:
             col = lay.box().column(align=True)
@@ -1152,44 +1146,45 @@ class VSIM_PT_cm_parts(Panel):
                 col.label(text=title, icon='ERROR')
                 for name in names:
                     col.label(text=name)
-        parts = car_parts(context.scene.vsim.car_name)
+        lay.row(align=True).prop(context.scene.vsim_cm, "sort", expand=True)
         inst = _installed(context.scene)
-        row = lay.row(align=True)
-        row.label(text="Sort by")
-        row.prop(cm, "sort", expand=True)
-        for t, title in TYPE_TITLES:
-            rows = [r for r in parts.get(t, []) if _match(cm.search, r[1], r[0])]
-            if not rows:
-                continue
-            if cm.sort == 'ID':
-                rows.sort(key=lambda r: r[0])
+        for t, title, rows in _part_rows(context, {t for t, _title in TYPE_TITLES} - {"WHEELS"}):
             box = lay.box()
-            cur = cm.wheel if t == "WHEELS" else (inst[t][0] if t in inst else 0)
             head = box.row()
             head.label(text="%s (%d)" % (title, len(rows)))
-            if cur:
+            if t in inst:
                 head.operator("vsim.cm_part_remove", text="", icon='X').ptype = t
-            col = box.column(align=True)
-            for cid, cname, price in rows:
-                ok = part_files(cid)[0] is not None
-                r = col.row(align=True)
-                r.enabled = ok
-                op = r.operator("vsim.cm_part", text=_title(cid, cname, price),
-                                icon='CHECKMARK' if cur == cid else ('NONE' if ok else 'ERROR'),
-                                depress=(cur == cid))
-                op.comp = cid
+            _part_buttons(box, rows, inst[t][0] if t in inst else 0)
+
+
+class VSIM_PT_rims(_CarPanel, Panel):
+    bl_label = "Rims"
+    bl_idname = "VSIM_PT_rims"
+    bl_order = 4
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        lay = self.layout
+        cm = context.scene.vsim_cm
+        lay.row(align=True).prop(cm, "sort", expand=True)
+        for _t, _title, rows in _part_rows(context, {"WHEELS"}):
+            _part_buttons(lay, rows, cm.wheel)
 
 
 classes = (
     VSIM_CarMgrProps,
+    tint.VSIM_OT_tint_reset,
+    VSIM_OT_show_file,
     VSIM_OT_cm_presets,
     VSIM_OT_cm_vinyl,
     VSIM_OT_cm_vinyl_clear,
     VSIM_OT_cm_part,
     VSIM_OT_cm_part_remove,
     VSIM_PT_cm_main,
-    VSIM_PT_cm_vinyl,
+    VSIM_PT_livery_own,
+    VSIM_PT_livery_common,
     VSIM_PT_cm_parts,
+    VSIM_PT_rims,
     VSIM_PT_cm_files,
 )
 

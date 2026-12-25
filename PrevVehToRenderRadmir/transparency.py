@@ -73,14 +73,18 @@ def _set_mode(mt, mode):
         mt.blend_method = mode
 
 
+def color_alpha(mt, bsdf):
+    """Альфа цвета из DFF. Её показывает и экспортирует DragonFF, здесь она только читается"""
+    const = mt.node_tree.nodes.get("DragonFF_BaseColorConst")       # так её хранит наш DragonFF, стандартный в самом BSDF
+    return (const.outputs[0] if const is not None else bsdf.inputs["Base Color"]).default_value[3]
+
+
 def _state(mt):
     """(BSDF, узел текстуры, альфа цвета, строка состояния), None если настраивать нечего"""
     bsdf, tex = _parts(mt)
     if bsdf is None:
         return None
-    # альфу цвета показывает и экспортирует DragonFF, здесь она только читается
-    const = mt.node_tree.nodes.get("DragonFF_BaseColorConst")       # так её хранит наш DragonFF, стандартный в самом BSDF
-    color = (const.outputs[0] if const is not None else bsdf.inputs["Base Color"]).default_value[3]
+    color = color_alpha(mt, bsdf)
     if tex is not None and "vsim_pj_orig" in tex:       # стоит винил: считается родная текстура
         name = tex["vsim_pj_orig"]
     else:
@@ -130,13 +134,13 @@ def apply():
     todo = [(mt, found, objs) for mt, objs in dff_materials().items() for found in [_state(mt)] if found]
     if not todo:
         return 0
-    from . import carmgr
-    tinted = [s for s in bpy.data.scenes if s.vsim_cm.tint_on]
-    for scene in tinted:                # тонировка кладётся поверх родной прозрачности
-        carmgr.tint_clear(scene)
+    from . import tint
+    tinted = [s for s in bpy.data.scenes if tint.active(s.vsim_cm)]
+    if tinted:                          # тонировка кладётся поверх родной прозрачности
+        tint.clear()
     cache = {}
     for mt, found, objs in todo:
         _setup(mt, found, objs, cache)
     for scene in tinted:
-        carmgr.tint_apply(scene)
+        tint.apply(scene)
     return len(todo)

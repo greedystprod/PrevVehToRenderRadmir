@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PrevVehToRenderRadmir",
     "author": "Stanislav B.",
-    "version": (1, 14),
+    "version": (1, 15),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > PrevVehToRenderRadmir",
     "description": "Превью машины по handling.cfg и vehicles.ide: флаги, колёса, открытие дверей, капота и багажника",
@@ -648,6 +648,9 @@ def _on_open(self, context):
     apply_open(context.scene, self)
 
 
+TURN_STRENGTH = 32.0     # ambient горящей линзы в клиенте, diffuse и specular там 0, альфа 255
+
+
 def _build_group():
     ann = {
         "handling_path": StringProperty(
@@ -745,7 +748,7 @@ def _build_group():
             default=False, update=_on_rest),
         "turn_left": BoolProperty(
             name="Left", default=False, update=lambda self, ctx: _on_turn(self, ctx),
-            description="Левый поворотник: линзы с текстурой leftflash светятся цветом 255/51/0"),
+            description="Левый поворотник: линзы с текстурой leftflash светятся цветом 255/51/0. Прозрачные линзы на это время становятся видимыми"),
         "turn_right": BoolProperty(
             name="Right", default=False, update=lambda self, ctx: _on_turn(self, ctx),
             description="Правый поворотник: линзы с текстурой rightflash. Оба включены это аварийка"),
@@ -757,6 +760,9 @@ def _build_group():
             name="Light power", default=4.0, min=0.0, soft_max=20.0, max=1000.0, step=10, precision=1,
             update=lambda self, ctx: _on_hl_part(self, ctx),
             description="Сила свечения линз vehiclelights128, одна на все включённые фары и фонари"),
+        "turn_strength": FloatProperty(
+            name="Turn power", default=TURN_STRENGTH, min=0.0, soft_max=64.0, max=1000.0, step=10, precision=1,
+            update=lambda self, ctx: _on_turn(self, ctx), description="Сила свечения поворотников. 32 как в клиенте игры"),
         "headlights": BoolProperty(
             name="Headlights", default=False, update=lambda self, ctx: _on_headlights(self, ctx),
             description="Фары: линзы vehiclelights128 светятся текстурой vehiclelightson128 из CustomSAA2/vehicle.txd. После Load car линзы показываются без окраски маркерным цветом DFF. Свечение идёт в Emission самого Principled BSDF, при выключении прежние значения возвращаются"),
@@ -1076,12 +1082,13 @@ class VSIM_OT_vs_load(Operator):
         if vs.auto_wheels:
             level, msg = apply_wheels(context)
             self.report({level}, msg)
-        from . import colors, game_textures, transparency
+        from . import colors, game_textures, tint, transparency
         if game_textures.enabled():
             game_textures.fill()    # модель могли импортировать раньше, чем указали папку игры
         transparency.apply()
         hl_apply(context.scene)     # линзы vehiclelights128 без окраски маркерным цветом
         colors.apply(context.scene)
+        tint.sync(context.scene)
         return {'FINISHED'}
 
 
@@ -1927,16 +1934,23 @@ def _hl_untint(mat, tex_node, bsdf):
     mat.node_tree.links.new(tex_node.outputs["Color"], base)
 
 
+def _hl_emit_save(mat, bsdf):
+    """Запоминает родной Emission материала, пока он не светится"""
+    if "vsim_hl_emit" in mat:
+        return
+    strength = bsdf.inputs["Emission Strength"]
+    mat["vsim_hl_emit_strength"] = strength.default_value
+    _hl_save_link(mat, "vsim_hl_emit", _hl_emission_input(bsdf))
+    _hl_save_link(mat, "vsim_hl_emit_str", strength)
+    for link in list(strength.links):
+        mat.node_tree.links.remove(link)
+
+
 def _hl_emit_on(mat, tex_node, bsdf, image, power):
     """Свечение в самом Principled BSDF: Emission Color = текстура включённых фар, Emission Strength = power"""
     nt = mat.node_tree
     color, strength = _hl_emission_input(bsdf), bsdf.inputs["Emission Strength"]
-    if "vsim_hl_emit" not in mat:
-        mat["vsim_hl_emit_strength"] = strength.default_value
-        _hl_save_link(mat, "vsim_hl_emit", color)
-        _hl_save_link(mat, "vsim_hl_emit_str", strength)
-        for link in list(strength.links):
-            nt.links.remove(link)
+    _hl_emit_save(mat, bsdf)
     _hl_drop_nodes(nt, "VSIM_HL_TINT")
     node = nt.nodes.get(HL_ON_NODE)
     if node is None:
@@ -2038,9 +2052,19 @@ def _on_hl_part(self, context, force=False):
 # ---------------------------------------------------------------- поворотники (ноды)
 
 TURN_COLOR = (1.0, 0.2, 0.0, 1.0)      # RGBA(255, 51, 0), как в клиенте
-TURN_STRENGTH = 4.0
+TURN_CLEAR = 0.1        # альфа линзы ниже этой: в выключенном виде её не видно, при включении она становится 1
 TURN_TEX = ("leftflash", "rightflash")  # материал ищется по имени текстуры: 0 левый, 1 правый
+TURN_ALPHA = "VSIM_TURN_ALPHA"
 _TURN = {"scene": None, "t0": 0.0}
+
+
+def _turn_stem(node):
+    return os.path.splitext(node.image.name)[0].lower().split(".")[0]
+
+
+def is_clear_turn(mat, tex_node, alpha):
+    """Прозрачная линза поворотника поверх белой оптики. Её альфой управляет только сам поворотник"""
+    return tex_node is not None and _turn_stem(tex_node) in TURN_TEX and alpha < TURN_CLEAR
 
 
 def _turn_materials(scene):
@@ -2057,7 +2081,7 @@ def _turn_materials(scene):
             seen.add(mat.name)
             for node in mat.node_tree.nodes:
                 if node.type == 'TEX_IMAGE' and node.image is not None:
-                    stem = os.path.splitext(node.image.name)[0].lower().split(".")[0]
+                    stem = _turn_stem(node)
                     if stem in TURN_TEX:
                         found[TURN_TEX.index(stem)].append((mat, node))
                         break
@@ -2065,42 +2089,57 @@ def _turn_materials(scene):
 
 
 def _turn_setup(mat, tex_node):
-    """Добавляет к материалу эмиссию, умноженную на текстуру линзы. Уже добавленное не трогает"""
+    """Свечение в самом Principled BSDF, как у фар: Emission Color = текстура линзы * TURN_COLOR.
+    Прозрачной линзе перед Alpha ставится узел, который при включении поднимает её до 1. Возвращает BSDF"""
+    from . import transparency
     nt = mat.node_tree
-    emit = nt.nodes.get("VSIM_TURN_EMIT")
-    if emit is not None:
-        return emit
-    out = next((n for n in nt.nodes if n.type == 'OUTPUT_MATERIAL' and n.is_active_output), None)
-    if out is None:
-        out = next((n for n in nt.nodes if n.type == 'OUTPUT_MATERIAL'), None)
-    if out is None:
+    bsdf = _hl_principled(mat)
+    if bsdf is None:
         return None
-    emit = nt.nodes.new("ShaderNodeEmission")
-    emit.name = emit.label = "VSIM_TURN_EMIT"
-    emit.location = (out.location.x - 300, out.location.y - 260)
-    emit.inputs["Strength"].default_value = 0.0
-    mix = nt.nodes.new("ShaderNodeMix")
-    mix.name = mix.label = "VSIM_TURN_TINT"
-    mix.data_type = 'RGBA'
-    mix.blend_type = 'MULTIPLY'
-    mix.inputs[0].default_value = 1.0
-    mix.inputs[7].default_value = TURN_COLOR
-    mix.location = (emit.location.x - 220, emit.location.y)
-    nt.links.new(tex_node.outputs["Color"], mix.inputs[6])
-    nt.links.new(mix.outputs[2], emit.inputs["Color"])
-    add = nt.nodes.new("ShaderNodeAddShader")
-    add.name = add.label = "VSIM_TURN_ADD"
-    add.location = (out.location.x - 160, out.location.y)
-    src = out.inputs["Surface"].links[0].from_socket if out.inputs["Surface"].links else None
-    if src is not None:
-        nt.links.new(src, add.inputs[0])
-    nt.links.new(emit.outputs[0], add.inputs[1])
-    nt.links.new(add.outputs[0], out.inputs["Surface"])
-    return emit
+    if nt.nodes.get("VSIM_TURN_COLOR") is None:
+        _turn_remove_old(nt)
+        _hl_emit_save(mat, bsdf)
+        node = nt.nodes.new("ShaderNodeMixRGB")
+        node.name = node.label = "VSIM_TURN_COLOR"
+        node.blend_type = 'MULTIPLY'
+        node.inputs[0].default_value = 1.0
+        node.inputs[2].default_value = TURN_COLOR
+        node.location = (bsdf.location.x - 220, bsdf.location.y - 700)
+        nt.links.new(tex_node.outputs["Color"], node.inputs[1])
+        nt.links.new(node.outputs[0], _hl_emission_input(bsdf))
+    if nt.nodes.get(TURN_ALPHA) is None and is_clear_turn(mat, tex_node, transparency.color_alpha(mat, bsdf)):
+        socket = bsdf.inputs["Alpha"]
+        node = nt.nodes.new("ShaderNodeMath")
+        node.name = node.label = TURN_ALPHA
+        node.operation = 'MAXIMUM'
+        node.location = (bsdf.location.x - 220, bsdf.location.y - 520)
+        if socket.is_linked:
+            nt.links.new(socket.links[0].from_socket, node.inputs[0])
+        else:
+            node.inputs[0].default_value = socket.default_value
+        nt.links.new(node.outputs[0], socket)
+    return bsdf
 
 
 def _turn_remove(mat):
+    """Возвращает линзе родные Emission и Alpha"""
     nt = mat.node_tree
+    _turn_remove_old(nt)
+    bsdf = _hl_principled(mat)
+    if bsdf is None or nt.nodes.get("VSIM_TURN_COLOR") is None:
+        return
+    _hl_drop_nodes(nt, "VSIM_TURN_COLOR")
+    _hl_emit_off(mat, bsdf)
+    node = nt.nodes.get(TURN_ALPHA)
+    if node is not None:
+        source = node.inputs[0].links[0].from_socket if node.inputs[0].is_linked else None
+        nt.nodes.remove(node)
+        if source is not None:
+            nt.links.new(source, bsdf.inputs["Alpha"])
+
+
+def _turn_remove_old(nt):
+    """Убирает слой перед Material Output, который ставили версии до 1.15"""
     add = nt.nodes.get("VSIM_TURN_ADD")
     if add is None:
         return
@@ -2194,9 +2233,13 @@ def turn_apply(scene, lit):
     corona_apply(scene, lit)
     for side in (0, 1):
         for mat, tex in mats[side]:
-            emit = _turn_setup(mat, tex)
-            if emit is not None:
-                emit.inputs["Strength"].default_value = TURN_STRENGTH if lit[side] else 0.0
+            bsdf = _turn_setup(mat, tex)
+            if bsdf is None:
+                continue
+            bsdf.inputs["Emission Strength"].default_value = scene.vsim.turn_strength if lit[side] else 0.0
+            node = mat.node_tree.nodes.get(TURN_ALPHA)
+            if node is not None:
+                node.inputs[1].default_value = 1.0 if lit[side] else 0.0
     return len(mats[0]), len(mats[1])
 
 
@@ -2497,7 +2540,7 @@ class VSIM_PT_handling(Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = TAB
-    bl_order = 6
+    bl_order = 8
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw(self, context):
@@ -2508,12 +2551,13 @@ class VSIM_PT_handling(Panel):
 
 
 class VSIM_PT_pose(Panel):
-    bl_label = "Doors, wheels, lights"
+    """То же, что в Handling, но только нужное для рендера и без флагов"""
+    bl_label = "Doors, lights, suspension"
     bl_idname = "VSIM_PT_pose"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = TAB
-    bl_order = 1
+    bl_order = 5
 
     @classmethod
     def poll(cls, context):
@@ -2527,22 +2571,30 @@ class VSIM_PT_pose(Panel):
         for group, title in GROUPS:
             draw_open(col, vs, group, title, flags[0] if flags else 0)
         col.operator("vsim.vs_pose_reset", text="Close all", icon='LOOP_BACK')
+
         col = lay.column(align=True)
-        draw_spin(col, vs)
-        col.prop(vs, "ground_snap")
+        col.prop(vs, "ground_snap", text="Put on ground", toggle=True, icon='TRIA_DOWN_BAR')
+        sub = col.column(align=True)
+        sub.enabled = vs.ground_snap        # без постановки на землю колёса стоят в точках дамми
+        sub.prop(vs, "susp_bias", slider=True)
+        sub.prop(vs, "susp_upper")
+        sub.prop(vs, "susp_lower")
+        draw_spin(lay.column(align=True), vs)
+
         col = lay.column(align=True)
-        row = col.row(align=True)
-        row.prop(vs, "turn_left", toggle=True)
-        row.prop(vs, "turn_right", toggle=True)
-        row.prop(vs, "turn_blink", toggle=True)
-        row = col.row(align=True)
-        row.prop(vs, "hl_fl", toggle=True)
-        row.prop(vs, "hl_fr", toggle=True)
-        row = col.row(align=True)
-        row.prop(vs, "hl_rl", toggle=True)
-        row.prop(vs, "hl_rr", toggle=True)
         col.prop(vs, "headlights", text="Headlights (all)", toggle=True, icon='LIGHT_SUN')
+        for pair in (("hl_fl", "hl_fr"), ("hl_rl", "hl_rr")):
+            row = col.row(align=True)
+            for prop in pair:
+                row.prop(vs, prop, toggle=True)
         col.prop(vs, "hl_strength", slider=True)
+
+        col = lay.column(align=True)
+        col.label(text="Turn signals")
+        row = col.row(align=True)
+        for prop in ("turn_left", "turn_right", "turn_blink"):
+            row.prop(vs, prop, toggle=True)
+        col.prop(vs, "turn_strength", slider=True)
 
 
 def draw_open(col, vs, group, title, mf):
@@ -2995,7 +3047,7 @@ class VSIM_PT_vs_look(Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = TAB
-    bl_order = 4
+    bl_order = 6
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw(self, context):

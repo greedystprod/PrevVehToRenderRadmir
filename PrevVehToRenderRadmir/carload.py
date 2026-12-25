@@ -4,7 +4,7 @@ import os
 import bpy
 from bpy.types import Operator
 
-from . import carmgr
+from . import carmgr, tint
 from .carmgr import main
 
 MARK = "vsim_car"       # пометка на объектах машины, которую загрузила кнопка Import car
@@ -54,6 +54,7 @@ def remove_car(scene):
         m._BUSY[0] = False
     cm.vinyl_key = ""
     cm.wheel = 0
+    tint.reset(scene)
     doomed = {o for o in scene.objects if MARK in o or "vsim_part" in o or "vsim_clone" in o or "vsim_helper" in o}
     for o in scene.objects:
         if "vsim_tune_src" in o:
