@@ -47,6 +47,7 @@ def remove_car(scene):
     vs, cm = scene.vsim, scene.vsim_cm
     m.spin_stop(scene)
     m.close_all(vs)
+    vs.steer_angle = 0.0
     m._BUSY[0] = True
     try:
         vs.wheel_set = "STOCK"

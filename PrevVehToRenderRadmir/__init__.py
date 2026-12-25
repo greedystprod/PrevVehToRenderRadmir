@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PrevVehToRenderRadmir",
     "author": "Stanislav B.",
-    "version": (1, 16),
+    "version": (1, 17),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > PrevVehToRenderRadmir",
     "description": "Превью машины по handling.cfg и vehicles.ide: флаги, колёса, открытие дверей, капота и багажника",
@@ -648,6 +648,24 @@ def _on_open(self, context):
     apply_open(context.scene, self)
 
 
+STEER_MAX = 90
+
+
+def _steer_prop(lock):
+    """Ползунок угла колёс с пределами от -lock до +lock. Пределы свойства в Blender меняться не могут,
+    поэтому на каждый steeringLock свой ползунок, а угол у них общий, steer_angle"""
+    def read(self):
+        limit = min(steer_lock_deg(self), lock)
+        return max(-limit, min(limit, self.steer_angle))
+
+    def write(self, value):
+        self.steer_angle = value
+
+    return FloatProperty(name="Steer angle", min=-lock, max=lock, precision=1, step=100, get=read, set=write,
+                         update=lambda self, ctx: steer_apply(ctx.scene),
+                         description="Угол поворота передних колёс в градусах, предел из steeringLock в handling.cfg. Минус влево, плюс вправо")
+
+
 TURN_STRENGTH = 32.0     # ambient горящей линзы в клиенте, diffuse и specular там 0, альфа 255
 
 
@@ -725,7 +743,7 @@ def _build_group():
                    ("WIDE2", "+2", "Колёса шире, ширина x1.25")],
             default="STOCK", update=_wheel_width_update("rear")),
         "susp_bias": FloatProperty(
-            name="Bias", default=0.5, min=0.0, max=1.0, precision=3, step=1, subtype='FACTOR', update=_on_param("susp_bias"),
+            name="Наклон подвески", default=0.5, min=0.0, max=1.0, precision=3, step=1, subtype='FACTOR', update=_on_param("susp_bias"),
             description="SuspensionBias из handling, пропорция подвески: как нагрузка и ход делятся между передней и задней осью, 0.5 поровну, больше значит жёстче спереди (проверить по игре)"),
         "seat_offset": FloatProperty(
             name="Seat offset", default=0.0, min=-5.0, max=5.0, precision=3, step=1, update=_on_param("seat_offset"),
@@ -789,6 +807,7 @@ def _build_group():
         "spin_kmh": FloatProperty(
             name="Speed", description="Скорость вращения колёс, км/ч: угловая скорость = скорость / радиус из vehicles.ide",
             default=30.0, min=0.0, max=400.0, precision=0, subtype='NONE'),
+        "steer_angle": FloatProperty(default=0.0),      # градусы, меняется ползунками steer_1..steer_90
         "steer_time": FloatProperty(
             name="Steer time", description="Время поворота колёс от прямого положения до упора, секунды (меньше значит быстрее)",
             default=1.0, min=0.1, max=10.0, precision=2, unit='TIME'),
@@ -801,6 +820,8 @@ def _build_group():
         ann["mf_%d" % bit] = BoolProperty(name=name, description=desc, update=_flag_update("mf", bit))
     for bit, name, desc in HANDLING_FLAGS:
         ann["hf_%d" % bit] = BoolProperty(name=name, description=desc, update=_flag_update("hf", bit))
+    for lock in range(1, STEER_MAX + 1):
+        ann["steer_%d" % lock] = _steer_prop(lock)
     return type("VSIM_VehSimProps", (PropertyGroup,), {"__annotations__": ann})
 
 
@@ -1059,6 +1080,8 @@ class VSIM_OT_vs_load(Operator):
         if ide is None:
             self.report({'ERROR'}, "Не нашёл модель в vehicles.ide (строк: %d). Впиши имя DFF в поле ID or DFF name" % n_i)
             return {'CANCELLED'}
+        if name != vs.car_name:
+            vs.steer_angle = 0.0
         vs.car_name = name
         parts = [p.strip() for p in ide.split(",")]
         hline = _DB["handling"].get(parts[4].upper())
@@ -1082,13 +1105,14 @@ class VSIM_OT_vs_load(Operator):
         if vs.auto_wheels:
             level, msg = apply_wheels(context)
             self.report({level}, msg)
-        from . import colors, game_textures, tint, transparency
+        from . import carmgr, colors, game_textures, tint, transparency
         if game_textures.enabled():
             game_textures.fill()    # модель могли импортировать раньше, чем указали папку игры
         transparency.apply()
         hl_apply(context.scene)     # линзы vehiclelights128 без окраски маркерным цветом
         colors.apply(context.scene)
         tint.sync(context.scene)
+        carmgr.convert_new(context.scene)
         return {'FINISHED'}
 
 
@@ -1397,6 +1421,12 @@ def apply_camber(context, wheels, rest_pose):
 
 
 def apply_wheels(context):
+    result = _apply_wheels(context)
+    steer_apply(context.scene)
+    return result
+
+
+def _apply_wheels(context):
     """Масштабирует меши колёс по строкам handling и ide. Возвращает (уровень, сообщение)"""
     vs = context.scene.vsim
     spin_stop(context.scene)       # поза колёс возвращается к родной, потом пересчитывается
@@ -1531,7 +1561,8 @@ def tuning_install(context):
         src["vsim_hidden"] = True
         src.hide_set(True)
     level, msg = apply_wheels(context)
-    from . import colors
+    from . import carmgr, colors
+    carmgr.convert_new(scene)
     colors.apply(scene)         # цвета Primary и Secondary из Car Manager ложатся и на новый диск
     return level, "Тюнинг-диск %s установлен. %s" % (src.name, msg)
 
@@ -2339,6 +2370,32 @@ class VSIM_OT_vs_pose_reset(Operator):
         return {'FINISHED'}
 
 
+class VSIM_OT_susp_reset(Operator):
+    bl_idname = "vsim.susp_reset"
+    bl_label = "Подвеска как в handling"
+    bl_description = "Вернуть наклон, Upper и Lower подвески к значениям этой машины из handling.cfg. Остальные правки хендлинга остаются"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        vs = context.scene.vsim
+        try:
+            hand, ide = resolve_game_files(vs)
+            if hand and ide:
+                load_files(hand, ide)
+        except OSError as e:
+            self.report({'ERROR'}, "Не удалось прочитать файлы: %s" % e)
+            return {'CANCELLED'}
+        source = _DB["handling"].get(vs.handling_line.split()[0].upper()) if vs.handling_line.strip() else None
+        if source is None:
+            self.report({'ERROR'}, "Строки этой машины нет в handling.cfg")
+            return {'CANCELLED'}
+        line = vs.handling_line
+        for idx in (H_SUSP_UPPER, H_SUSP_LOWER, H_SUSP_BIAS):
+            line = set_tok(line, idx, float(source.split()[idx]))
+        vs.handling_line = line         # ползунки и колёса обновятся сами
+        return {'FINISHED'}
+
+
 # ---------------------------------------------------------------- вращение колёс
 
 _SPIN = {"spin": False, "steer": False, "last": 0.0, "t": 0.0, "scene": ""}
@@ -2348,6 +2405,21 @@ H_STEER_LOCK = 20          # steeringLock в строке handling.cfg (град
 def steer_lock_deg(vs):
     val = get_tok(vs.handling_line, H_STEER_LOCK, float)
     return val if val is not None else 0.0
+
+
+def steer_rad(vs):
+    """Угол с ползунка в радианах. Плюс на ползунке вправо, а вокруг Z это поворот в минус"""
+    limit = steer_lock_deg(vs)
+    return -math.radians(max(-limit, min(limit, vs.steer_angle)))
+
+
+def steer_apply(scene):
+    """Поворачивает колёса на угол с ползунка. Пока идёт анимация, это делает она сама"""
+    if _SPIN["spin"] or _SPIN["steer"]:
+        return
+    _spin_reset(scene)
+    if steer_rad(scene.vsim):
+        _pose_wheels(scene, steer_rad(scene.vsim), 0.0, 0.0)
 
 
 def _spin_capture(obj):
@@ -2404,7 +2476,18 @@ def _spin_tick():
     _SPIN["t"] += dt
     v = vs.spin_kmh / 3.6                                   # Speed действует и на качение, и при повороте руля
     _SPIN["phase"] = _SPIN.get("phase", 0.0) + 2.0 * math.pi * dt / (4.0 * max(vs.steer_time, 0.05))
-    steer = math.radians(steer_lock_deg(vs)) * math.sin(_SPIN["phase"]) if _SPIN["steer"] else 0.0
+    steer = math.radians(steer_lock_deg(vs)) * math.sin(_SPIN["phase"]) if _SPIN["steer"] else steer_rad(vs)
+    _pose_wheels(scene, steer, dt, v)
+    for win in bpy.context.window_manager.windows:
+        for area in win.screen.areas:
+            if area.type == 'VIEW_3D':
+                area.tag_redraw()
+    return 1.0 / 30.0
+
+
+def _pose_wheels(scene, steer, dt, v):
+    """Ставит колёса: качение за dt секунд при скорости v м/с и поворот руля steer в радианах"""
+    vs = scene.vsim
     for obj, front in wheel_meshes(scene):
         dummy = _dummy_of(obj)
         if dummy is None:
@@ -2429,11 +2512,6 @@ def _spin_tick():
             # руль: вокруг вертикали дамми, колесо поворачивается вместе со своим развалом
             basis = pinv.inverted() @ Matrix.Rotation(steer, 4, 'Z') @ pinv @ basis
         obj.matrix_basis = basis
-    for win in bpy.context.window_manager.windows:
-        for area in win.screen.areas:
-            if area.type == 'VIEW_3D':
-                area.tag_redraw()
-    return 1.0 / 30.0
 
 
 class VSIM_OT_vs_spin(Operator):
@@ -2448,7 +2526,7 @@ class VSIM_OT_vs_spin(Operator):
             _SPIN[self.kind] = False
             setattr(vs, "wheel_" + self.kind, False)
             if not (_SPIN["spin"] or _SPIN["steer"]):
-                _spin_reset(context.scene)
+                steer_apply(context.scene)
             return {'FINISHED'}
         busy = _SPIN["spin"] or _SPIN["steer"]
         _SPIN.update(last=time.time(), scene=context.scene.name)
@@ -2579,6 +2657,7 @@ class VSIM_PT_pose(Panel):
         sub.prop(vs, "susp_bias", slider=True)
         sub.prop(vs, "susp_upper")
         sub.prop(vs, "susp_lower")
+        sub.operator("vsim.susp_reset", icon='LOOP_BACK')
         draw_spin(lay.column(align=True), vs)
 
         col = lay.column(align=True)
@@ -2612,6 +2691,11 @@ def draw_spin(col, vs):
         op = row.operator("vsim.vs_spin", text=title, icon='PAUSE' if on else 'PLAY')
         op.kind = kind
         row.prop(vs, prop)
+    lock = min(math.ceil(steer_lock_deg(vs)), STEER_MAX)
+    if lock > 0:
+        row = col.row(align=True)
+        row.enabled = not vs.wheel_steer
+        row.prop(vs, "steer_%d" % lock, slider=True)
 
 
 # флаги модели, которые относятся к открытию двери, капота, багажника
@@ -3078,6 +3162,7 @@ classes = (
     VSIM_OT_vs_tuning_import,
     VSIM_OT_vs_play,
     VSIM_OT_vs_pose_reset,
+    VSIM_OT_susp_reset,
     VSIM_OT_vs_spin,
     VSIM_OT_vs_look_apply,
     VSIM_OT_vs_look_clear,

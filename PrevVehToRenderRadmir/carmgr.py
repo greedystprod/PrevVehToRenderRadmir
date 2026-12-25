@@ -437,6 +437,7 @@ def part_install(scene, comp_id):
     if game_textures.enabled():
         game_textures.fill()
     transparency.apply()
+    convert_new(scene)
     m.hl_apply(scene)
     colors.apply(scene)
     if tint.active(scene.vsim_cm):
@@ -583,6 +584,9 @@ def is_paint(mt):
     return "remap" in texs or (("prim" in name or "sec" in name) and not texs.strip())
 
 
+CONVERTED = "vsim_converted"    # пометка на материале: какие значения были до конвертации
+
+
 def convert_material(mt):
     """Выставляет Principled BSDF по данным DragonFF. Возвращает метку для отчёта или None"""
     bsdf = next((n for n in mt.node_tree.nodes if n.type == 'BSDF_PRINCIPLED'), None)
@@ -610,14 +614,16 @@ def convert_material(mt):
             vals.update(PAINT)
             vals["Coat Weight"] = min(reflection_strength(mt) / PAINT_COAT_FULL, 1.0)
             kind = "paint"
+    vals = {k: v for k, v in vals.items() if k in bsdf.inputs}
+    if CONVERTED not in mt:
+        mt[CONVERTED] = {k: bsdf.inputs[k].default_value for k in vals}
     for k, v in vals.items():
-        if k in bsdf.inputs:
-            bsdf.inputs[k].default_value = v
+        bsdf.inputs[k].default_value = v
     return kind
 
 
-def apply_presets(scene):
-    """Конвертирует материалы сцены (кроме стекла и фар). Возвращает {тип: число}"""
+def apply_presets(scene, only_new=False):
+    """Конвертирует материалы сцены (кроме стекла и фар), only_new: лишь ещё не конвертированные. Возвращает {тип: число}"""
     used = {}
     for o in scene.objects:
         if o.type == 'MESH':
@@ -626,13 +632,36 @@ def apply_presets(scene):
                     used[slot.material.name] = slot.material
     counts = {}
     for mt in used.values():
-        if is_glass(mt) or "vehiclelights" in _tex_names(mt):
+        if only_new and CONVERTED in mt or is_glass(mt) or "vehiclelights" in _tex_names(mt):
             continue
         kind = convert_material(mt)
         if kind:
             counts[kind] = counts.get(kind, 0) + 1
     return counts
 
+
+def convert_new(scene):
+    """Convert materials включён: конвертирует материалы, которые появились после прошлого раза. Возвращает их число"""
+    return sum(apply_presets(scene, only_new=True).values()) if scene.vsim_cm.convert_on else 0
+
+
+def convert_clear():
+    """Возвращает материалам значения, которые были до конвертации"""
+    for mt in bpy.data.materials:
+        if CONVERTED not in mt:
+            continue
+        bsdf = next((n for n in mt.node_tree.nodes if n.type == 'BSDF_PRINCIPLED'), None) if mt.node_tree else None
+        for k, v in mt[CONVERTED].items():
+            if bsdf is not None and k in bsdf.inputs:
+                bsdf.inputs[k].default_value = v
+        del mt[CONVERTED]
+
+
+def _on_convert(self, context):
+    if self.convert_on:
+        apply_presets(context.scene)
+    else:
+        convert_clear()
 
 
 # ------------------------------------------------------------------ мир как в игре
@@ -709,6 +738,9 @@ def _on_world(self, context):
 
 
 class VSIM_CarMgrProps(PropertyGroup):
+    convert_on: BoolProperty(name="Convert materials", default=False, update=_on_convert,
+                             description="Блики (Metallic, Roughness, Specular, лак) по данным DragonFF: Reflection, Environment Map и Specular. "
+                                         "Пока включено, новые машины, детали и диски конвертируются сами. Стекло и фары не трогает")
     world_on: BoolProperty(name="Game world", default=False, update=_on_world,
                            description="Освещение и отражения из карты окружения игры (euros86speca из vehicle.txd, Mirror Ball) вместо мира Blender")
     glass_tint: FloatProperty(name="Glass tint", min=0.0, max=2.0, default=1.0, precision=2, subtype='FACTOR', update=tint.on_glass,
@@ -884,12 +916,19 @@ def _vinyl_filter(text, vinyls):
 
 class VSIM_OT_cm_presets(Operator):
     bl_idname = "vsim.cm_presets"
-    bl_label = "Convert materials"
-    bl_description = "Выставить блики (Metallic, Roughness, Specular, лак) всех материалов сцены по данным DragonFF: Reflection, Environment Map и Specular. Стекло и фары не трогает"
+    bl_label = "Refresh materials"
+    bl_description = "Заново подставить текстуры и конвертировать материалы машины, деталей и дисков. Включает Convert materials"
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        counts = apply_presets(context.scene)
+        scene = context.scene
+        if game_textures.enabled():
+            game_textures.fill()
+        transparency.apply()
+        colors.apply(scene)
+        if not scene.vsim_cm.convert_on:
+            scene.vsim_cm.convert_on = True
+        counts = apply_presets(scene)
         self.report({'INFO'}, "Материалы: " + ", ".join("%s %d" % kv for kv in sorted(counts.items())))
         return {'FINISHED'}
 
@@ -1005,7 +1044,7 @@ class VSIM_PT_cm_main(Panel):
         row = lay.row(align=True)
         row.prop(cm, "primary")
         row.prop(cm, "secondary")
-        lay.operator("vsim.cm_presets", icon='MATERIAL')
+        lay.prop(cm, "convert_on", toggle=True, icon='MATERIAL')
         lay.prop(cm, "world_on", toggle=True, icon='WORLD')
         col = lay.column(align=True)
         col.prop(cm, "glass_tint", slider=True)
@@ -1150,6 +1189,7 @@ class VSIM_PT_cm_parts(_CarPanel, Panel):
                 col.label(text=title, icon='ERROR')
                 for name in names:
                     col.label(text=name)
+        lay.operator("vsim.cm_presets", icon='FILE_REFRESH')
         lay.row(align=True).prop(context.scene.vsim_cm, "sort", expand=True)
         inst = _installed(context.scene)
         for t, title, rows in _part_rows(context, {t for t, _title in TYPE_TITLES} - {"WHEELS"}):
@@ -1170,6 +1210,7 @@ class VSIM_PT_rims(_CarPanel, Panel):
     def draw(self, context):
         lay = self.layout
         cm = context.scene.vsim_cm
+        lay.operator("vsim.cm_presets", icon='FILE_REFRESH')
         lay.row(align=True).prop(cm, "sort", expand=True)
         for _t, _title, rows in _part_rows(context, {"WHEELS"}):
             _part_buttons(lay, rows, cm.wheel)

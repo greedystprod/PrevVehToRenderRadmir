@@ -141,12 +141,12 @@ def enabled():
 
 
 def _run():
-    """После импорта: текстуры, затем прозрачность. Шаг отмены свой, иначе Ctrl+Z следующего действия убрал бы и текстуры"""
-    from . import transparency
+    """После импорта: текстуры, прозрачность, блики. Шаг отмены свой, иначе Ctrl+Z следующего действия убрал бы и текстуры"""
+    from . import carmgr, transparency
     if bpy.context.mode != 'OBJECT':
         return None
     count = fill() if enabled() else 0
-    if transparency.apply() + count:
+    if transparency.apply() + carmgr.convert_new(bpy.context.scene) + count:
         windows = bpy.context.window_manager.windows
         if windows:
             with bpy.context.temp_override(window=windows[0]):
