@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PrevVehToRenderRadmir",
     "author": "Stanislav B.",
-    "version": (1, 23),
+    "version": (1, 24),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > PrevVehToRenderRadmir",
     "description": "Превью машины по handling.cfg и vehicles.ide: флаги, колёса, открытие дверей, капота и багажника",
@@ -3358,10 +3358,11 @@ def register():
     for cls in classes:
         bpy.utils.register_class(cls)
     bpy.types.Scene.vsim = PointerProperty(type=VSIM_VehSimProps)
-    from . import carload, carmgr, carmgr_data, game_textures, updater
+    from . import badges, carload, carmgr, carmgr_data, game_textures, updater
     carmgr_data.remove_bundled_base()
     carmgr.register()
     carload.register()
+    badges.register()
     game_textures.register()
     updater.register()
     addon = bpy.context.preferences.addons.get(__name__)
@@ -3370,10 +3371,11 @@ def register():
 
 
 def unregister():
-    from . import carload, carmgr, colors, game_textures, updater
+    from . import badges, carload, carmgr, colors, game_textures, updater
     colors.unguard_export()
     updater.unregister()
     game_textures.unregister()
+    badges.unregister()
     carload.unregister()
     carmgr.unregister()
     del bpy.types.Scene.vsim

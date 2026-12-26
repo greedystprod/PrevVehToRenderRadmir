@@ -306,15 +306,16 @@ class VSIM_OT_car_import(Operator):
         cleared = clear_cache(scene) if vs.clear_cache else None
         if cleared is None:
             remove_car(scene)
-        before = set(bpy.data.objects.keys())
+        # не по именам: удалённые через X объекты ещё живут в файле, и Blender отдаёт их имена новым
+        before = {o.as_pointer() for o in scene.objects}
         # дальше всегда FINISHED: прошлая машина уже убрана, и Ctrl+Z должен её вернуть
         try:
             bpy.ops.import_scene.dff(filepath=path)
         except Exception as e:
             self.report({'ERROR'}, "DragonFF не импортировал %s: %s" % (os.path.basename(path), e))
             return {'FINISHED'}
-        for o in bpy.data.objects:
-            if o.name not in before:
+        for o in scene.objects:
+            if o.as_pointer() not in before:
                 o[MARK] = name
         vs.car_name = name
         try:

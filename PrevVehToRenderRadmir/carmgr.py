@@ -1029,6 +1029,7 @@ class VSIM_PT_cm_main(Panel):
         row = col.row(align=True)
         row.operator("vsim.car_import", icon='IMPORT')
         row.operator("vsim.vs_load", icon='FILE_REFRESH').detect = True
+        col.operator("vsim.delete_badges", icon='TRASH')
         if not os.path.isdir(m.game_dir()):
             lay.label(text="Укажи папку игры", icon='ERROR')
         mid = model_id(vs)
