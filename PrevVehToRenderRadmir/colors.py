@@ -5,7 +5,7 @@ import sys
 import bpy
 from mathutils import Color
 
-from . import transparency
+from . import plates, transparency
 
 NODE = "VSIM_COLOR"         # узел перед Base Color: текстура * цвет, без текстуры просто цвет
 KEY = "vsim_color"          # пометка: материал окрашен, следить за его цветом в панели DragonFF
@@ -153,11 +153,14 @@ def guard_export():
 
         def export_dff(*args, _original=original, **kwargs):
             links = _bypass()
+            hidden = plates.pause_for_export()
             try:
                 return _original(*args, **kwargs)
             finally:
                 for tree, output, socket in links:
                     tree.links.new(output, socket)
+                for mod in hidden:
+                    mod.show_viewport = True
 
         functools.update_wrapper(export_dff, original)
         export_dff.vsim_original = original

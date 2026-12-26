@@ -1,27 +1,12 @@
 """Кнопка Delete badges: убирает с машины полигоны с текстурами значков"""
-import re
-
 import bmesh
 import bpy
 from bpy.types import Operator
 
 from . import carload
+from .game_textures import texture_names
 
 BADGES = {"badge_ind", "badge_ind_1", "badge_ind_2"}
-TAIL = re.compile(r"(\.(\d{3}|png|tga|dds|bmp|jpe?g|alphatexture))+$")     # .001 от Blender, расширение, пометка DragonFF
-
-
-def _textures(material):
-    """Имена текстур материала. Подпись узла остаётся от DFF, даже если сама картинка не нашлась"""
-    if material is None or material.node_tree is None:
-        return set()
-    names = set()
-    for node in material.node_tree.nodes:
-        if node.type == 'TEX_IMAGE':
-            names.add(node.label)
-            if node.image is not None:
-                names.add(node.image.name)
-    return {TAIL.sub("", name.strip().lower()) for name in names}
 
 
 def _delete_faces(mesh, slots):
@@ -61,7 +46,7 @@ def delete_badges(objects):
         done.add(o.data.name)           # колёса делят один меш на всех
         slots = set()
         for i, slot in enumerate(o.material_slots):
-            names = _textures(slot.material)
+            names = texture_names(slot.material)
             if names & BADGES:
                 slots.add(i)
             else:

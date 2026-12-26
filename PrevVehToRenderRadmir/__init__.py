@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PrevVehToRenderRadmir",
     "author": "Stanislav B.",
-    "version": (1, 24),
+    "version": (1, 25),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > PrevVehToRenderRadmir",
     "description": "Превью машины по handling.cfg и vehicles.ide: флаги, колёса, открытие дверей, капота и багажника",
@@ -640,6 +640,11 @@ def _poll_mesh(self, obj):
     return obj.type == 'MESH'
 
 
+def _on_hide_plate(self, context):
+    from . import plates
+    plates.on_toggle(self, context)
+
+
 def _on_rest(self, context):
     _live(self, context)
 
@@ -689,6 +694,10 @@ def _build_group():
             description="Перед Import car убрать из сцены все машины, детали и диски, в том числе импортированные вручную, "
                         "и неиспользуемые меши, материалы и текстуры. "
                         "Камеры, свет, HDRI, Ground_Render и другие твои объекты остаются. Ctrl+Z возвращает удалённое"),
+        "hide_plate": BoolProperty(
+            name="Hide plate", default=False, update=_on_hide_plate,
+            description="Скрыть номерной знак в окне и на рендере, без тени и отражения. "
+                        "Номер остаётся в модели: сними галочку, и он вернётся"),
         "query_typed": BoolProperty(
             description="Поле ID or DFF name заполнили после прошлой загрузки", default=False, options={'HIDDEN'}),
         "handling_line": StringProperty(
@@ -1127,7 +1136,7 @@ class VSIM_OT_vs_load(Operator):
         except OSError as e:
             self.report({'ERROR'}, "Не удалось прочитать файлы: %s" % e)
             return {'CANCELLED'}
-        from . import carload, carmgr, colors, game_textures, tint, transparency
+        from . import carload, carmgr, colors, game_textures, plates, tint, transparency
         carload.remove_leftovers(context.scene)
         car = carload.current_car(context)
         name, by_query = vs.car_name.strip().lower(), False
@@ -1175,6 +1184,7 @@ class VSIM_OT_vs_load(Operator):
         colors.apply(context.scene)
         tint.sync(context.scene)
         carmgr.convert_new(context.scene)
+        plates.apply(context.scene)
         if not any(o.name.startswith("VSIM_tune_") for o in context.scene.objects):
             context.scene.vsim_cm.wheel = 0     # машину с диском удалили руками
         others = [c.name for c in carload.scene_cars(context.scene) if car is not None and c.root is not car.root]

@@ -10,6 +10,7 @@ from . import txd_reader
 SHARED = (("CustomSAA2",), ("game", "CustomSAA2"), ("models", "generic"))              # где лежит vehicle.txd
 CAR_TXD = (("models", "img", "cars_t"), ("models", "img", "cars"), ("models", "img", "cars2"))
 KEY = "vsim_txd"            # пометка на картинке: из какого TXD и какая текстура
+TAIL = re.compile(r"(\.(\d{3}|png|tga|dds|bmp|jpe?g|alphatexture))+$")     # .001 от Blender, расширение, пометка DragonFF
 RUN_DELAY = 0.1             # секунд от импорта до подстановки: DragonFF успевает закончить
 
 _index_cache = {}           # путь TXD: (время изменения, {имя: текстура})
@@ -62,6 +63,19 @@ def txd_paths(root, model, find):
             break
     paths = [_find(root, SHARED, "vehicle.txd")] + [_find(root, CAR_TXD, name + ".txd") for name in names]
     return [p for p in paths if p]
+
+
+def texture_names(material):
+    """Имена текстур материала. Подпись узла остаётся от DFF, даже если сама картинка не нашлась"""
+    if material is None or material.node_tree is None:
+        return set()
+    names = set()
+    for node in material.node_tree.nodes:
+        if node.type == 'TEX_IMAGE':
+            names.add(node.label)
+            if node.image is not None:
+                names.add(node.image.name)
+    return {TAIL.sub("", name.strip().lower()) for name in names}
 
 
 def _is_missing(image):
@@ -149,11 +163,11 @@ def enabled():
 
 def _run():
     """После импорта: текстуры, прозрачность, блики. Шаг отмены свой, иначе Ctrl+Z следующего действия убрал бы и текстуры"""
-    from . import carmgr, transparency
+    from . import carmgr, plates, transparency
     if bpy.context.mode != 'OBJECT':
         return None
     count = fill() if enabled() else 0
-    if transparency.apply() + carmgr.convert_new(bpy.context.scene) + count:
+    if transparency.apply() + carmgr.convert_new(bpy.context.scene) + plates.apply(bpy.context.scene) + count:
         windows = bpy.context.window_manager.windows
         if windows:
             with bpy.context.temp_override(window=windows[0]):

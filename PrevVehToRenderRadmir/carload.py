@@ -6,7 +6,7 @@ from collections import namedtuple
 import bpy
 from bpy.types import Operator
 
-from . import carmgr, game_textures, tint
+from . import carmgr, game_textures, plates, tint
 from .carmgr import main
 
 MARK = "vsim_car"       # пометка на объектах машины, которую загрузила кнопка Import car
@@ -222,6 +222,7 @@ def remove_car(scene):
         bpy.data.objects.remove(o, do_unlink=True)
     for col in [c for c in cols if ".dff" in c.name.lower() and not c.all_objects]:
         bpy.data.collections.remove(col)
+    plates.apply(scene)
     for blocks, store in ((meshes, bpy.data.meshes), (materials, bpy.data.materials), (images, bpy.data.images)):
         for block in blocks:
             if block.users == 0:
@@ -268,6 +269,7 @@ def clear_cache(scene):
     bpy.data.batch_remove(doomed)
     for col in [c for c in bpy.data.collections if CAR_COLLECTION.match(re.sub(r"\.dff\..+$", ".dff", c.name.lower())) and not c.all_objects]:
         bpy.data.collections.remove(col)
+    plates.apply(scene)
     unused = 0
     for store in ("meshes", "materials", "images"):
         blocks = [b for b in getattr(bpy.data, store) if b.users == 0 and not (store == "images" and _keep_image(b))]

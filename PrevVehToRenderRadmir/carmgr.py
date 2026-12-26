@@ -11,7 +11,7 @@ from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProp
 from bpy.types import Operator, Panel, PropertyGroup
 from mathutils import Matrix
 
-from . import carmgr_data, colors, game_textures, tint, transparency, txd_reader
+from . import carmgr_data, colors, game_textures, plates, tint, transparency, txd_reader
 
 CAT = "Car Manager"
 
@@ -463,6 +463,7 @@ def part_install(scene, comp_id):
     for o in new:
         if o.type != 'MESH':
             _drop(o)
+    plates.apply(scene)
     hidden = 0
     if replaces:
         for o in _walk(frame):
@@ -1030,6 +1031,7 @@ class VSIM_PT_cm_main(Panel):
         row.operator("vsim.car_import", icon='IMPORT')
         row.operator("vsim.vs_load", icon='FILE_REFRESH').detect = True
         col.operator("vsim.delete_badges", icon='TRASH')
+        col.prop(vs, "hide_plate", toggle=True, icon='HIDE_ON' if vs.hide_plate else 'HIDE_OFF')
         if not os.path.isdir(m.game_dir()):
             lay.label(text="Укажи папку игры", icon='ERROR')
         mid = model_id(vs)
