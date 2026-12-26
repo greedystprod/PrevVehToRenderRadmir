@@ -211,9 +211,10 @@ def _on_load(*_args):
     _seen["materials"] = len(bpy.data.materials)
     _seen["objects"] = len(bpy.data.objects)
     missing.clear()
-    from . import carload, colors
+    from . import carload, colors, plates
     for scene in bpy.data.scenes:
         carload.adopt(scene)
+        plates.adopt(scene)
     colors.guard_export()       # в файле уже могут быть окрашенные материалы
 
 

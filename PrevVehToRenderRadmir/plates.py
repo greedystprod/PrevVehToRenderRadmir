@@ -1,5 +1,6 @@
 """Галочка Hide plate: номерной знак пропадает из окна и с рендера, но остаётся в модели.
-Полигоны номера убирает модификатор Geometry Nodes, поэтому от номера нет ни тени, ни отражения, а сам меш не меняется"""
+Модификатор Geometry Nodes стягивает полигоны номера в точку, поэтому от номера нет ни тени, ни отражения.
+Удалять их нельзя: узел Delete Geometry в Blender 4.0 теряет custom normals, и сглаживание пропадает у всего объекта"""
 import re
 
 import bpy
@@ -15,18 +16,16 @@ def _is_plate(material):
 
 
 def _tree(materials):
-    """Группа узлов: удалить полигоны с этими материалами"""
+    """Группа узлов: стянуть в точку полигоны с этими материалами"""
     tree = bpy.data.node_groups.get(NAME) or bpy.data.node_groups.new(NAME, 'GeometryNodeTree')
     used = {n.inputs["Material"].default_value for n in tree.nodes if n.type == 'MATERIAL_SELECTION'}
-    if used == materials and tree.nodes:
+    if used == materials and any(n.type == 'SET_POSITION' for n in tree.nodes):      # в 1.25 полигоны удалялись
         return tree
     tree.nodes.clear()
     if not tree.interface.items_tree:
         tree.interface.new_socket("Geometry", in_out='INPUT', socket_type='NodeSocketGeometry')
         tree.interface.new_socket("Geometry", in_out='OUTPUT', socket_type='NodeSocketGeometry')
     start, end = tree.nodes.new('NodeGroupInput'), tree.nodes.new('NodeGroupOutput')
-    delete = tree.nodes.new('GeometryNodeDeleteGeometry')
-    delete.domain = 'FACE'
     found = None
     for material in sorted(materials, key=lambda m: m.name):
         node = tree.nodes.new('GeometryNodeMaterialSelection')
@@ -39,9 +38,22 @@ def _tree(materials):
         tree.links.new(found, both.inputs[0])
         tree.links.new(node.outputs[0], both.inputs[1])
         found = both.outputs[0]
-    tree.links.new(start.outputs[0], delete.inputs["Geometry"])
-    tree.links.new(found, delete.inputs["Selection"])
-    tree.links.new(delete.outputs[0], end.inputs[0])
+    split = tree.nodes.new('GeometryNodeSplitEdges')            # у номера бывают общие вершины с соседними полигонами
+    center = tree.nodes.new('GeometryNodeAttributeStatistic')
+    center.data_type = 'FLOAT_VECTOR'
+    place = tree.nodes.new('GeometryNodeInputPosition')
+    shrink = tree.nodes.new('GeometryNodeSetPosition')
+    value = next(s for s in center.inputs if s.name == "Attribute" and s.type == 'VECTOR')
+    mean = next(s for s in center.outputs if s.name == "Mean" and s.type == 'VECTOR')
+    tree.links.new(start.outputs[0], split.inputs["Mesh"])
+    tree.links.new(found, split.inputs["Selection"])
+    tree.links.new(split.outputs[0], center.inputs["Geometry"])
+    tree.links.new(found, center.inputs["Selection"])
+    tree.links.new(place.outputs[0], value)
+    tree.links.new(split.outputs[0], shrink.inputs["Geometry"])
+    tree.links.new(found, shrink.inputs["Selection"])
+    tree.links.new(mean, shrink.inputs["Position"])
+    tree.links.new(shrink.outputs[0], end.inputs[0])
     return tree
 
 
@@ -80,6 +92,12 @@ def apply(scene):
         if tree is not None and not tree.users:
             bpy.data.node_groups.remove(tree)       # иначе она держала бы материалы удалённой машины
     return changed
+
+
+def adopt(scene):
+    """Файл из 1.25: группа узлов там ломала нормали, собираем её заново"""
+    if NAME in bpy.data.node_groups:
+        apply(scene)
 
 
 def on_toggle(_self, context):
