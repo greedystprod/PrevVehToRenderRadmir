@@ -1,7 +1,7 @@
 bl_info = {
     "name": "PrevVehToRenderRadmir",
     "author": "Stanislav B.",
-    "version": (1, 26),
+    "version": (1, 27),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > PrevVehToRenderRadmir",
     "description": "Превью машины по handling.cfg и vehicles.ide: флаги, колёса, открытие дверей, капота и багажника",
@@ -1906,19 +1906,12 @@ def hinge_hint(scene, mf):
     return ""
 
 
-def _car_center(scene):
-    pts = []
-    for n in ("wheel_lf_dummy", "wheel_rf_dummy", "wheel_lb_dummy", "wheel_rb_dummy"):
-        o = _find(scene, n)
-        if o:
-            pts.append(o.matrix_world.translation.copy())
-    if pts:
-        return sum(pts, Vector()) / len(pts)
-    o = _find(scene, "chassis_dummy")
-    return o.matrix_world.translation.copy() if o else Vector()
+def _door_sign(name):
+    """Сторона открывания двери, как в игре: левые в минус, правые в плюс. Флаги меняют только угол"""
+    return -1.0 if name.startswith("door_l") else 1.0
 
 
-def _best_sign(obj, ang, axis, kind, car_c):
+def _best_sign(obj, ang, axis, kind):
     if kind == 'fixed':
         return 1.0
     ctr = _center_world(obj)
@@ -1926,14 +1919,9 @@ def _best_sign(obj, ang, axis, kind, car_c):
         return 1.0
     mw = obj.matrix_world
     inv = mw.inverted_safe()
-    side = -1.0 if re.match(r"door_l", _base(obj.name)) else 1.0
-    if kind == 'door' and abs(mw.translation.x - car_c.x) > 1e-4:
-        side = 1.0 if mw.translation.x > car_c.x else -1.0
 
     def score(sign):
         p = mw @ Matrix.Rotation(sign * ang, 4, axis) @ inv @ ctr
-        if kind == 'door':
-            return (p.x - car_c.x) * side
         return p.z if kind == 'up' else -p.z
 
     return 1.0 if score(1.0) >= score(-1.0) else -1.0
@@ -1967,7 +1955,6 @@ def apply_open(scene, vs):
             _clear_pose(scene)
             vs.pose_active = False
         return
-    car_c = _car_center(scene)
     specs = part_specs(scene, mf)
     if not vs.pose_active:
         for name, ang, axis, kind, group in specs:
@@ -1976,7 +1963,8 @@ def apply_open(scene, vs):
                 continue
             m = obj.matrix_basis
             obj["vsim_rest"] = [m[i][j] for i in range(4) for j in range(4)]
-            obj["vsim_sign"] = _best_sign(obj, ang, axis, kind, car_c)
+            if kind != 'door':
+                obj["vsim_sign"] = _best_sign(obj, ang, axis, kind)
         vs.pose_active = True
     for name, ang, axis, kind, group in specs:
         obj = _find(scene, name)
@@ -1984,7 +1972,8 @@ def apply_open(scene, vs):
             continue
         r = obj["vsim_rest"]
         rest = Matrix([r[0:4], r[4:8], r[8:12], r[12:16]])
-        obj.matrix_basis = rest @ Matrix.Rotation(obj["vsim_sign"] * ang * amounts[group], 4, axis)
+        sign = _door_sign(name) if kind == 'door' else obj["vsim_sign"]
+        obj.matrix_basis = rest @ Matrix.Rotation(sign * ang * amounts[group], 4, axis)
 
 
 _PLAY = {"scene": None, "dir": 1.0, "last": 0.0}
